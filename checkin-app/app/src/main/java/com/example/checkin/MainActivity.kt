@@ -30,11 +30,13 @@ import com.example.checkin.data.AccountIdentity
 import com.example.checkin.data.CleanupSummary
 import com.example.checkin.data.ImportOutcome
 import com.example.checkin.data.RunStateStore
+import com.example.checkin.data.TodaySignSummary
 import com.example.checkin.data.TokenStore
 import com.example.checkin.data.TraeAccount
 import com.example.checkin.data.WbAccount
 import com.example.checkin.data.hasUsableTrae
 import com.example.checkin.data.hasUsableWb
+import com.example.checkin.data.summarizeToday
 import com.example.checkin.network.ApiClient
 import com.example.checkin.ui.UiKit
 import com.example.checkin.worker.CN_ZONE
@@ -42,6 +44,7 @@ import com.example.checkin.worker.DailyPhase
 import com.example.checkin.worker.DailySchedule
 import com.example.checkin.worker.OpenCatchup
 import com.example.checkin.worker.OpenCatchupPolicy
+import com.example.checkin.worker.OverviewState
 import com.example.checkin.worker.TraeApi
 import com.example.checkin.worker.TraeStatus
 import com.example.checkin.worker.TraeWorker
@@ -74,6 +77,8 @@ class MainActivity : ComponentActivity() {
         val wb: List<WbAccount>,
         val traePhase: DailyPhase,
         val wbPhase: DailyPhase,
+        val traeToday: TodaySignSummary,
+        val wbToday: TodaySignSummary,
     )
 
     private enum class Tone { INFO, OK, ERROR }
@@ -151,6 +156,16 @@ class MainActivity : ComponentActivity() {
                 val snapshot = runBlocking { loadSnapshot() }
                 runOnUiThread {
                     render(snapshot)
+                    // 按唯一任务名观察（不绑死当时请求 id）：Activity 重建 / KEEP 复用已有任务也能在完成后刷新
+                    val date = cnToday().toString()
+                    observeCatchupWork(
+                        DailySchedule.WORK_TRAE, date,
+                        triggeredNow = catchupKinds.contains(DailySchedule.WORK_TRAE),
+                    )
+                    observeCatchupWork(
+                        DailySchedule.WORK_WB, date,
+                        triggeredNow = catchupKinds.contains(DailySchedule.WORK_WB),
+                    )
                     val msgs = mutableListOf<String>()
                     if (summary.changed) msgs.add(cleanupMessage(summary))
                     if (catchupKinds.isNotEmpty()) msgs.add("检测到自动签到失败，已开始首次打开补签…")
@@ -183,6 +198,26 @@ class MainActivity : ComponentActivity() {
             DailySchedule.WORK_WB -> DailySchedule.enqueueCatchup(
                 applicationContext, kind, WorkBuddyWorker::class.java, chainId
             )
+        }
+    }
+
+    /**
+     * 按补签唯一任务名观察：任务处于活动态后结束（或本次触发的任务已经结束）时刷新界面。
+     * 用唯一名而非请求 id，Activity 重建或 KEEP 复用已有任务时也能正确刷新。
+     */
+    private fun observeCatchupWork(kind: String, date: String, triggeredNow: Boolean) {
+        val name = "${kind}_${date}_open_catchup"
+        var sawActive = false
+        var refreshed = false
+        WorkManager.getInstance(this).getWorkInfosForUniqueWorkLiveData(name).observe(this) { infos ->
+            if (refreshed || infos.isNullOrEmpty()) return@observe
+            val active = infos.any { !it.state.isFinished }
+            if (active) {
+                sawActive = true
+            } else if (sawActive || triggeredNow) {
+                refreshed = true
+                refreshAccountLists()
+            }
         }
     }
 
@@ -538,7 +573,10 @@ class MainActivity : ComponentActivity() {
         val wbPhase = OpenCatchupPolicy.dailyPhase(
             state.status(DailySchedule.WORK_WB, today), hasWb, now, deadline
         )
-        return Snapshot(trae, wb, traePhase, wbPhase)
+        val todayStr = today.toString()
+        val traeToday = summarizeToday(trae.map { it.checkedInDate to it.checkedIn }, todayStr)
+        val wbToday = summarizeToday(wb.map { it.checkedInDate to it.checkedIn }, todayStr)
+        return Snapshot(trae, wb, traePhase, wbPhase, traeToday, wbToday)
     }
 
     private fun refreshAccountLists() {
@@ -553,11 +591,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun render(snapshot: Snapshot) {
-        // 概览
+        // 概览：优先按账号当天已确认的签到结果展示，不再只依赖定时任务状态
+        val todayStr = cnToday().toString()
         traeTile.count.text = snapshot.trae.size.toString()
         wbTile.count.text = snapshot.wb.size.toString()
-        renderPhase(traeTile.status, snapshot.traePhase)
-        renderPhase(wbTile.status, snapshot.wbPhase)
+        renderOverview(traeTile.status, snapshot.traeToday, snapshot.traePhase)
+        renderOverview(wbTile.status, snapshot.wbToday, snapshot.wbPhase)
 
         // Trae 列表
         val traeCards = snapshot.trae.map { acc ->
@@ -565,6 +604,7 @@ class MainActivity : ComponentActivity() {
                 platformLetter = "T",
                 display = acc.display(),
                 result = acc.lastResult,
+                checkedToday = if (acc.checkedInDate == todayStr) acc.checkedIn else null,
                 onDelete = { removeTrae(acc.id) },
             )
         }
@@ -576,6 +616,7 @@ class MainActivity : ComponentActivity() {
                 platformLetter = "W",
                 display = acc.display(),
                 result = acc.lastResult,
+                checkedToday = if (acc.checkedInDate == todayStr) acc.checkedIn else null,
                 onDelete = { removeWbuddy(acc.id) },
             )
         }
@@ -586,15 +627,19 @@ class MainActivity : ComponentActivity() {
         updateTabs()
     }
 
-    private fun renderPhase(view: TextView, phase: DailyPhase) {
-        val (label, color) = when (phase) {
-            DailyPhase.NO_ACCOUNTS -> "未导入账号" to UiKit.Faint
-            DailyPhase.WAITING -> "待执行 · 08:00-08:50" to UiKit.Sub
-            DailyPhase.RETRYING -> "重试中" to UiKit.Warn
-            DailyPhase.SUCCESS -> "定时签到已完成" to UiKit.Ok
-            DailyPhase.FAILED -> "自动签到失败" to UiKit.Danger
-            DailyPhase.MISSED -> "今日未执行" to UiKit.Warn
-            DailyPhase.INCOMPLETE -> "未完成" to UiKit.Warn
+    private fun renderOverview(view: TextView, summary: TodaySignSummary, phase: DailyPhase) {
+        val state = OpenCatchupPolicy.overviewState(summary, phase)
+        val (label, color) = when (state) {
+            OverviewState.NO_ACCOUNTS -> "未导入账号" to UiKit.Faint
+            OverviewState.ALL_SIGNED -> "今日已全部签到" to UiKit.Ok
+            OverviewState.PARTIAL_SIGNED -> "今日已签到 ${summary.signed}/${summary.total}" to UiKit.BlueDeep
+            OverviewState.WAITING -> "待执行 · 08:00-08:50" to UiKit.Sub
+            OverviewState.RETRYING -> "重试中" to UiKit.Warn
+            OverviewState.FAILED -> "自动签到失败" to UiKit.Danger
+            OverviewState.SUCCESS -> "定时签到已完成" to UiKit.Ok
+            OverviewState.INCOMPLETE -> "未完成" to UiKit.Warn
+            OverviewState.UNSIGNED -> "今日未签到" to UiKit.Warn
+            OverviewState.NEED_QUERY -> "待查询签到状态" to UiKit.Sub
         }
         view.text = label
         view.setTextColor(color)
@@ -642,6 +687,7 @@ class MainActivity : ComponentActivity() {
         platformLetter: String,
         display: AccountDisplay,
         result: String,
+        checkedToday: Boolean?,
         onDelete: () -> Unit,
     ): View {
         val card = LinearLayout(this).apply {
@@ -698,8 +744,12 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(4), 0, 0)
         }
-        // 结果文本是服务端/Worker 自由文案，不做关键字猜测；有结果用中性蓝点，无结果灰点
-        val dotColor = if (result.isBlank()) UiKit.Faint else UiKit.Blue
+        // 有结构化确认状态时用真实状态色；旧记录/未确认时用中性蓝点，无结果灰点
+        val dotColor = when (checkedToday) {
+            true -> UiKit.Ok
+            false -> UiKit.Warn
+            null -> if (result.isBlank()) UiKit.Faint else UiKit.Blue
+        }
         resultRow.addView(View(this).apply {
             background = UiKit.shape(this@MainActivity, dotColor, 99)
         }, LinearLayout.LayoutParams(dp(6), dp(6)))
@@ -918,6 +968,7 @@ class MainActivity : ComponentActivity() {
         setStatus("正在查询全部账号，请稍候…", Tone.INFO)
         Thread {
             val lines = mutableListOf<String>()
+            val todayStr = cnToday().toString()
             try {
                 val store = TokenStore(applicationContext)
                 runBlocking {
@@ -929,15 +980,17 @@ class MainActivity : ComponentActivity() {
                             return@forEach
                         }
                         try {
-                            var current = acc
-                            var api = TraeApi(acc.access, acc.device)
+                            // 重新读取最新账号记录，避免拿着循环前快照覆盖并发续期后的 Token
+                            var current = store.getTraeAccounts().firstOrNull { it.id == acc.id }
+                                ?: return@forEach
+                            var api = TraeApi(current.access, current.device)
                             var status = api.status()
                             if (status is TraeStatus.AuthFailed) {
-                                val renewed = TraeApi.exchangeToken(acc.refresh)
+                                val renewed = TraeApi.exchangeToken(current.refresh)
                                 if (renewed != null) {
-                                    current = acc.copy(access = renewed.first, refresh = renewed.second)
+                                    current = current.copy(access = renewed.first, refresh = renewed.second)
                                     store.updateTraeAccount(current)
-                                    api = TraeApi(renewed.first, acc.device)
+                                    api = TraeApi(renewed.first, current.device)
                                     status = api.status()
                                 }
                             }
@@ -957,7 +1010,9 @@ class MainActivity : ComponentActivity() {
                                     val checkedIn = json.optBoolean("checked_in")
                                     store.updateTraeAccount(
                                         current.copy(
-                                            lastResult = if (checkedIn) "今日已签到" else "今日未签到"
+                                            lastResult = if (checkedIn) "今日已签到" else "今日未签到",
+                                            checkedInDate = todayStr,
+                                            checkedIn = checkedIn,
                                         )
                                     )
                                     val usage = api.entUsage()
@@ -1023,7 +1078,9 @@ class MainActivity : ComponentActivity() {
                                         val checkedToday = data.optBoolean("today_checked_in")
                                         store.updateWbAccount(
                                             current.copy(
-                                                lastResult = if (checkedToday) "今日已签到" else "今日未签到"
+                                                lastResult = if (checkedToday) "今日已签到" else "今日未签到",
+                                                checkedInDate = todayStr,
+                                                checkedIn = checkedToday,
                                             )
                                         )
                                         wbStatusLine(label, checkedToday, data)
@@ -1040,13 +1097,15 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                // 查询已把最新签到状态写回账号：直接读取快照并同步渲染，避免异步刷新导致概览卡片不更新
+                val snapshot = runBlocking { loadSnapshot() }
                 runOnUiThread {
                     querying = false
                     queryBtn.isEnabled = true
                     queryBtn.alpha = 1f
                     queryBtn.text = "查询积分"
                     setStatus("")
-                    refreshAccountLists()
+                    render(snapshot)
                     showResultDialog("查询结果", lines)
                 }
             } catch (e: Exception) {
@@ -1056,6 +1115,8 @@ class MainActivity : ComponentActivity() {
                     queryBtn.alpha = 1f
                     queryBtn.text = "查询积分"
                     setStatus("查询失败：${e.message}", Tone.ERROR)
+                    // 异常前可能已有部分账号写回，仍刷新一次避免界面与存储不一致
+                    refreshAccountLists()
                 }
             }
         }.start()

@@ -132,6 +132,24 @@ class AccountIdentityTest {
         assertEquals(-1, AccountIdentity.firstMatch(existing, listOf("wb:uid:uid-c")))
     }
 
+
+    @Test
+    fun summarizeToday_ignoresOtherDatesAndCountsUnknown() {
+        val summary = summarizeToday(
+            listOf(
+                "2026-12-27" to true,
+                "2026-12-27" to false,
+                "2026-12-27" to null,
+                "2026-12-26" to true,
+            ),
+            today = "2026-12-27",
+        )
+        assertEquals(4, summary.total)
+        assertEquals(1, summary.signed)
+        assertEquals(1, summary.confirmedUnsigned)
+        assertEquals(2, summary.unknown)
+    }
+
     @Test
     fun jsonObjectSanity_forUnitTestRuntime() {
         assertEquals("x", JSONObject("{\"a\":\"x\"}").optString("a"))

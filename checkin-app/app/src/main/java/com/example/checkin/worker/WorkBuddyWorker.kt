@@ -66,7 +66,8 @@ class WorkBuddyWorker(context: Context, params: WorkerParameters) :
         val interactive = manual || origin == DailySchedule.ORIGIN_CATCHUP
         // 重试链当前轮次（链首任务由排程器写入 1；重试轮由 enqueueRetry 递增）
         val attempt = inputData.getInt(DailySchedule.KEY_ATTEMPT, 1)
-        val chainId = inputData.getString(DailySchedule.KEY_CHAIN) ?: cnToday().toString()
+        val today = cnToday()
+        val chainId = inputData.getString(DailySchedule.KEY_CHAIN) ?: today.toString()
 
         val store = TokenStore(applicationContext)
         val attempts = mutableListOf<Pair<WbAccount, Attempt>>()
@@ -82,7 +83,7 @@ class WorkBuddyWorker(context: Context, params: WorkerParameters) :
                 // signIn 可能已续期 Token 并写回 store，必须用返回的「最新账号」写 lastResult，
                 // 否则旧 acc 会把刚轮换的新 RT 又覆盖回去
                 val (latest, result) = signIn(store, acc)
-                store.updateWbAccount(latest.copy(lastResult = result.message))
+                store.updateWbAccount(latest.withAttempt(result, today.toString()))
                 attempts.add(latest to result)
             }
             list
@@ -98,7 +99,7 @@ class WorkBuddyWorker(context: Context, params: WorkerParameters) :
                 retryable = retryable,
                 finalAttempt = finalAttempt,
             )
-            RunStateStore(applicationContext).record(DailySchedule.WORK_WB, cnToday(), status)
+            RunStateStore(applicationContext).record(DailySchedule.WORK_WB, today, status)
         }
 
         attempts.forEach { (acc, res) ->
@@ -136,6 +137,8 @@ class WorkBuddyWorker(context: Context, params: WorkerParameters) :
      */
     private suspend fun signIn(store: TokenStore, acc: WbAccount): Pair<WbAccount, Attempt> {
         var current = acc
+        // 状态接口明确返回「今天未签到」后，后续领取失败就算确认未签；否则保留未知(null)
+        var statusConfirmedNotSigned = false
 
         /** 用当前账号发 billing 接口（current 变更后自动带新 Token）。 */
         suspend fun call(path: String): HttpResult =
@@ -177,20 +180,24 @@ class WorkBuddyWorker(context: Context, params: WorkerParameters) :
                         CheckinOutcome.OK,
                         "WorkBuddy 今日已签到",
                         creditText(credit),
+                        checkedInToday = true,
                     )
                 }
+                statusConfirmedNotSigned = true
             } else if (statusCode == ALREADY_CODE) {
                 return current to Attempt(
                     CheckinOutcome.OK,
                     "WorkBuddy 今日已签到",
                     creditText(0),
+                    checkedInToday = true,
                 )
             }
 
             var claimResp = call("/v2/billing/meter/daily-checkin")
             var claimJson = WorkBuddyApi.parseJson(claimResp.body)
                 ?: return current to Attempt(
-                    CheckinOutcome.RETRYABLE, "WorkBuddy 签到失败", "领取接口响应不是合法 JSON"
+                    CheckinOutcome.RETRYABLE, "WorkBuddy 签到失败", "领取接口响应不是合法 JSON",
+                    checkedInToday = if (statusConfirmedNotSigned) false else null,
                 )
             if (WorkBuddyApi.isAuthFailure(claimResp, claimJson)) {
                 // 本轮已在 status 阶段刷过仍鉴权失败 → RT 也救不回来了；否则刷一次重试。
@@ -198,17 +205,20 @@ class WorkBuddyWorker(context: Context, params: WorkerParameters) :
                 if (renewedOnce) {
                     return current to Attempt(
                         CheckinOutcome.FATAL, "WorkBuddy 签到失败", renewFatalMessage(current),
+                        checkedInToday = if (statusConfirmedNotSigned) false else null,
                     )
                 }
                 val updated = renew(store, current, force = true)
                     ?: return current to Attempt(
                         CheckinOutcome.FATAL, "WorkBuddy 签到失败", renewFatalMessage(current),
+                        checkedInToday = if (statusConfirmedNotSigned) false else null,
                     )
                 current = updated
                 claimResp = call("/v2/billing/meter/daily-checkin")
                 claimJson = WorkBuddyApi.parseJson(claimResp.body)
                     ?: return current to Attempt(
-                        CheckinOutcome.RETRYABLE, "WorkBuddy 签到失败", "领取接口响应不是合法 JSON"
+                        CheckinOutcome.RETRYABLE, "WorkBuddy 签到失败", "领取接口响应不是合法 JSON",
+                        checkedInToday = if (statusConfirmedNotSigned) false else null,
                     )
             }
 
@@ -220,6 +230,7 @@ class WorkBuddyWorker(context: Context, params: WorkerParameters) :
                         CheckinOutcome.OK,
                         "WorkBuddy 签到成功",
                         creditText(creditOf(claimJson)),
+                        checkedInToday = true,
                     )
                 }
 
@@ -228,6 +239,7 @@ class WorkBuddyWorker(context: Context, params: WorkerParameters) :
                         CheckinOutcome.OK,
                         "WorkBuddy 今日已签到",
                         creditText(creditOf(claimJson)),
+                        checkedInToday = true,
                     )
                 }
 
@@ -239,11 +251,17 @@ class WorkBuddyWorker(context: Context, params: WorkerParameters) :
                         if (fatal) CheckinOutcome.FATAL else CheckinOutcome.RETRYABLE,
                         "WorkBuddy 签到失败",
                         msg,
+                        checkedInToday = if (statusConfirmedNotSigned) false else null,
                     )
                 }
             }
         } catch (e: Exception) {
-            current to Attempt(CheckinOutcome.RETRYABLE, "WorkBuddy 签到失败", "网络异常：${e.message}")
+            current to Attempt(
+                CheckinOutcome.RETRYABLE,
+                "WorkBuddy 签到失败",
+                "网络异常：${e.message}",
+                checkedInToday = if (statusConfirmedNotSigned) false else null,
+            )
         }
     }
 

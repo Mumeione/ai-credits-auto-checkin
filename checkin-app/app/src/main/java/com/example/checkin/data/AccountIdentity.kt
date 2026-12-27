@@ -12,6 +12,34 @@ data class AccountDisplay(val title: String, val hint: String) {
 /** 从 Token 里能直接读到的展示信息（无元数据旧凭据的兜底）。 */
 data class AccountProfile(val nickname: String = "", val phoneTail: String = "")
 
+/** 某个平台当前账号列表的「今日签到」确认情况（来自定时/手动签到与查询积分写入的结构化状态）。 */
+data class TodaySignSummary(
+    val total: Int,
+    val signed: Int,
+    val confirmedUnsigned: Int,
+) {
+    val unknown: Int get() = (total - signed - confirmedUnsigned).coerceAtLeast(0)
+}
+
+/**
+ * 汇总账号在 [today]（yyyy-MM-dd，东八区自然日）的确认状态。
+ * 只有 `checkedInDate == today` 的条目才计入已确认，旧日期的记录视为未知，避免跨天误报。
+ */
+fun summarizeToday(states: List<Pair<String, Boolean?>>, today: String): TodaySignSummary {
+    var signed = 0
+    var unsigned = 0
+    states.forEach { (date, flag) ->
+        if (date == today) {
+            when (flag) {
+                true -> signed++
+                false -> unsigned++
+                null -> Unit
+            }
+        }
+    }
+    return TodaySignSummary(total = states.size, signed = signed, confirmedUnsigned = unsigned)
+}
+
 /**
  * 账号身份键与展示名规则（纯 Kotlin，方便单测）。
  *

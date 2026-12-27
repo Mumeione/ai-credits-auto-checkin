@@ -25,6 +25,10 @@ data class TraeAccount(
     val nickname: String = "",
     val hint: String = "",
     val identityKeys: List<String> = emptyList(),
+    /** 最近一次确认「今日是否已签到」的东八区日期（yyyy-MM-dd）；未确认过为空。 */
+    val checkedInDate: String = "",
+    /** 与 [checkedInDate] 对应的确认结果：true 已签到 / false 未签到 / null 未知。 */
+    val checkedIn: Boolean? = null,
 ) {
     fun display(): AccountDisplay = AccountIdentity.traeDisplay(
         fallbackName = name,
@@ -46,6 +50,10 @@ data class WbAccount(
     /** 手机号后 4 位（只存尾号，不存完整手机号）。 */
     val phoneTail: String = "",
     val identityKeys: List<String> = emptyList(),
+    /** 最近一次确认「今日是否已签到」的东八区日期（yyyy-MM-dd）；未确认过为空。 */
+    val checkedInDate: String = "",
+    /** 与 [checkedInDate] 对应的确认结果：true 已签到 / false 未签到 / null 未知。 */
+    val checkedIn: Boolean? = null,
 ) {
     fun display(): AccountDisplay {
         val profile = AccountIdentity.wbProfileFromToken(token)
@@ -146,6 +154,15 @@ class TokenStore(private val context: Context) {
         }
     }
 
+    private fun readCheckedIn(o: JSONObject): Boolean? =
+        if (o.has("checked_in") && !o.isNull("checked_in")) o.optBoolean("checked_in") else null
+
+    private fun putCheckedIn(obj: JSONObject, date: String, state: Boolean?): JSONObject {
+        obj.put("checked_in_date", date)
+        obj.put("checked_in", if (state == null) JSONObject.NULL else state)
+        return obj
+    }
+
     private fun keysToJson(keys: List<String>): JSONArray {
         val arr = JSONArray()
         keys.distinct().forEach { arr.put(it) }
@@ -176,6 +193,8 @@ class TokenStore(private val context: Context) {
                 nickname = o.optString("nickname"),
                 hint = o.optString("hint"),
                 identityKeys = parseKeys(o),
+                checkedInDate = o.optString("checked_in_date"),
+                checkedIn = readCheckedIn(o),
             )
         }
     }
@@ -264,12 +283,16 @@ class TokenStore(private val context: Context) {
         val arr = JSONArray()
         accounts.forEach { a ->
             arr.put(
-                JSONObject()
-                    .put("id", a.id).put("name", a.name)
-                    .put("access", a.access).put("refresh", a.refresh)
-                    .put("device", a.device).put("last_result", a.lastResult)
-                    .put("nickname", a.nickname).put("hint", a.hint)
-                    .put("keys", keysToJson(a.identityKeys))
+                putCheckedIn(
+                    JSONObject()
+                        .put("id", a.id).put("name", a.name)
+                        .put("access", a.access).put("refresh", a.refresh)
+                        .put("device", a.device).put("last_result", a.lastResult)
+                        .put("nickname", a.nickname).put("hint", a.hint)
+                        .put("keys", keysToJson(a.identityKeys)),
+                    a.checkedInDate,
+                    a.checkedIn,
+                )
             )
         }
         context.dataStore.edit { it[TRAE_ACCOUNTS] = arr.toString() }
@@ -299,8 +322,13 @@ class TokenStore(private val context: Context) {
         return CleanupSummary(invalid, merged)
     }
 
-    private fun mergeTrae(keep: TraeAccount, dup: TraeAccount, dupKeys: List<String>): TraeAccount =
-        keep.copy(
+    private fun mergeTrae(keep: TraeAccount, dup: TraeAccount, dupKeys: List<String>): TraeAccount {
+        val daySource = when {
+            dup.checkedInDate > keep.checkedInDate -> dup
+            dup.checkedInDate < keep.checkedInDate -> keep
+            else -> if (dup.checkedIn != null) dup else keep
+        }
+        return keep.copy(
             access = keep.access.ifBlank { dup.access },
             refresh = keep.refresh.ifBlank { dup.refresh },
             device = keep.device.ifBlank { dup.device },
@@ -309,7 +337,10 @@ class TokenStore(private val context: Context) {
             // 列表靠后的重复项通常是较新导入/更新的记录，结果优先取它
             lastResult = dup.lastResult.ifBlank { keep.lastResult },
             identityKeys = (traeKeysOf(keep) + dupKeys).distinct(),
+            checkedInDate = daySource.checkedInDate,
+            checkedIn = daySource.checkedIn,
         )
+    }
 
     // ---------- WorkBuddy ----------
 
@@ -329,6 +360,8 @@ class TokenStore(private val context: Context) {
                 nickname = o.optString("nickname"),
                 phoneTail = o.optString("phone_tail"),
                 identityKeys = parseKeys(o),
+                checkedInDate = o.optString("checked_in_date"),
+                checkedIn = readCheckedIn(o),
             )
         }
     }
@@ -410,13 +443,17 @@ class TokenStore(private val context: Context) {
         val arr = JSONArray()
         accounts.forEach { a ->
             arr.put(
-                JSONObject()
-                    .put("id", a.id).put("name", a.name)
-                    .put("token", a.token).put("domain", a.domain)
-                    .put("refresh", a.refresh)
-                    .put("last_result", a.lastResult)
-                    .put("nickname", a.nickname).put("phone_tail", a.phoneTail)
-                    .put("keys", keysToJson(a.identityKeys))
+                putCheckedIn(
+                    JSONObject()
+                        .put("id", a.id).put("name", a.name)
+                        .put("token", a.token).put("domain", a.domain)
+                        .put("refresh", a.refresh)
+                        .put("last_result", a.lastResult)
+                        .put("nickname", a.nickname).put("phone_tail", a.phoneTail)
+                        .put("keys", keysToJson(a.identityKeys)),
+                    a.checkedInDate,
+                    a.checkedIn,
+                )
             )
         }
         context.dataStore.edit { it[WB_ACCOUNTS] = arr.toString() }
@@ -445,8 +482,13 @@ class TokenStore(private val context: Context) {
         return CleanupSummary(invalid, merged)
     }
 
-    private fun mergeWb(keep: WbAccount, dup: WbAccount, dupKeys: List<String>): WbAccount =
-        keep.copy(
+    private fun mergeWb(keep: WbAccount, dup: WbAccount, dupKeys: List<String>): WbAccount {
+        val daySource = when {
+            dup.checkedInDate > keep.checkedInDate -> dup
+            dup.checkedInDate < keep.checkedInDate -> keep
+            else -> if (dup.checkedIn != null) dup else keep
+        }
+        return keep.copy(
             token = keep.token.ifBlank { dup.token },
             domain = keep.domain.ifBlank { dup.domain },
             refresh = keep.refresh.ifBlank { dup.refresh },
@@ -455,7 +497,10 @@ class TokenStore(private val context: Context) {
             // 列表靠后的重复项通常是较新导入/更新的记录，结果优先取它
             lastResult = dup.lastResult.ifBlank { keep.lastResult },
             identityKeys = (wbKeysOf(keep) + dupKeys).distinct(),
+            checkedInDate = daySource.checkedInDate,
+            checkedIn = daySource.checkedIn,
         )
+    }
 
     // ---------- 统一清理入口 ----------
 

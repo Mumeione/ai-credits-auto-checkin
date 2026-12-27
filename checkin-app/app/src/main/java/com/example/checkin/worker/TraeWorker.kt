@@ -55,8 +55,8 @@ class TraeWorker(context: Context, params: WorkerParameters) :
         val interactive = manual || origin == DailySchedule.ORIGIN_CATCHUP
         // 重试链当前轮次（链首任务由排程器写入 1；重试轮由 enqueueRetry 递增）
         val attempt = inputData.getInt(DailySchedule.KEY_ATTEMPT, 1)
-        val chainId = inputData.getString(DailySchedule.KEY_CHAIN)
-            ?: cnToday().toString()
+        val today = cnToday()
+        val chainId = inputData.getString(DailySchedule.KEY_CHAIN) ?: today.toString()
 
         val store = TokenStore(applicationContext)
         val accounts = store.getTraeAccounts().filter { it.access.isNotBlank() }
@@ -69,7 +69,7 @@ class TraeWorker(context: Context, params: WorkerParameters) :
             // signIn 可能已刷新 Token 并写入 store，必须用返回的「最新账号」写 lastResult，
             // 否则旧 acc 会把刚换新的 Token 又覆盖回去
             val (latest, result) = signIn(store, acc, interactive, attempt)
-            store.updateTraeAccount(latest.copy(lastResult = result.message))
+            store.updateTraeAccount(latest.withAttempt(result, today.toString()))
             attempts.add(latest to result)
         }
 
@@ -84,7 +84,7 @@ class TraeWorker(context: Context, params: WorkerParameters) :
                 retryable = retryable,
                 finalAttempt = finalAttempt,
             )
-            RunStateStore(applicationContext).record(DailySchedule.WORK_TRAE, cnToday(), status)
+            RunStateStore(applicationContext).record(DailySchedule.WORK_TRAE, today, status)
         }
 
         attempts.forEach { (acc, res) ->
@@ -176,6 +176,7 @@ class TraeWorker(context: Context, params: WorkerParameters) :
                 CheckinOutcome.OK,
                 "Trae 今日已签到",
                 "今日 +$credits 积分$usageText",
+                checkedInToday = true,
             )
         }
 
@@ -184,6 +185,7 @@ class TraeWorker(context: Context, params: WorkerParameters) :
         if (!json.optBoolean("enable", true)) {
             return current to Attempt(
                 CheckinOutcome.OK, "Trae 签到", "该账号未开放签到（enable=false），今日跳过",
+                checkedInToday = false,
             )
         }
 
@@ -196,22 +198,26 @@ class TraeWorker(context: Context, params: WorkerParameters) :
                 "Trae 签到成功",
                 // 抠不出积分数时只报成功文案，不凭空编一个数字
                 (claim.credits?.let { "+$it 积分" } ?: claim.message) + usageText,
+                checkedInToday = true,
             )
 
             is TraeClaim.Already -> current to Attempt(
-                CheckinOutcome.OK, "Trae 今日已签到", claim.message
+                CheckinOutcome.OK, "Trae 今日已签到", claim.message,
+                checkedInToday = true,
             )
 
             is TraeClaim.Busy -> current to Attempt(
                 CheckinOutcome.RETRYABLE,
                 "Trae 签到失败",
                 retryableText(claim.message, attempt, manual),
+                checkedInToday = false,
             )
 
             is TraeClaim.AuthFailed -> current to Attempt(
                 CheckinOutcome.FATAL,
                 "Trae 签到失败",
                 "Token 失效，请在电脑上重新运行 run.cmd 提取",
+                checkedInToday = false,
             )
 
             is TraeClaim.Failed -> current to Attempt(
@@ -219,6 +225,7 @@ class TraeWorker(context: Context, params: WorkerParameters) :
                 "Trae 签到失败",
                 if (claim.retryable) retryableText(claim.message, attempt, manual)
                 else fatalText(claim.message, claim.code),
+                checkedInToday = false,
             )
         }
     }
