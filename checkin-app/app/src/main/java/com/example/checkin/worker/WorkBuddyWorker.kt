@@ -3,6 +3,8 @@ package com.example.checkin.worker
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.example.checkin.data.RunStateStore
+import com.example.checkin.data.scheduledRunStatus
 import com.example.checkin.data.TokenStore
 import com.example.checkin.data.WbAccount
 import com.example.checkin.network.ApiClient
@@ -59,6 +61,9 @@ class WorkBuddyWorker(context: Context, params: WorkerParameters) :
         DailySchedule.scheduleNext(applicationContext, DailySchedule.WORK_WB, WorkBuddyWorker::class.java)
         // 手动签到：每个账号的结果当场通知，失败不进退避（用户点了就是要立刻看到结果）
         val manual = inputData.getBoolean(DailySchedule.KEY_MANUAL, false)
+        val origin = inputData.getString(DailySchedule.KEY_ORIGIN)
+            ?: if (manual) DailySchedule.ORIGIN_MANUAL else DailySchedule.ORIGIN_SCHEDULED
+        val interactive = manual || origin == DailySchedule.ORIGIN_CATCHUP
         // 重试链当前轮次（链首任务由排程器写入 1；重试轮由 enqueueRetry 递增）
         val attempt = inputData.getInt(DailySchedule.KEY_ATTEMPT, 1)
         val chainId = inputData.getString(DailySchedule.KEY_CHAIN) ?: cnToday().toString()
@@ -87,24 +92,33 @@ class WorkBuddyWorker(context: Context, params: WorkerParameters) :
         val retryable = attempts.any { it.second.outcome == CheckinOutcome.RETRYABLE }
         val finalAttempt = !retryable || attempt >= DailySchedule.MAX_RUN_ATTEMPTS
 
+        if (origin == DailySchedule.ORIGIN_SCHEDULED) {
+            val status = scheduledRunStatus(
+                allOk = attempts.all { it.second.outcome == CheckinOutcome.OK },
+                retryable = retryable,
+                finalAttempt = finalAttempt,
+            )
+            RunStateStore(applicationContext).record(DailySchedule.WORK_WB, cnToday(), status)
+        }
+
         attempts.forEach { (acc, res) ->
             // 成功一律通知（2026-09-18 用户反馈「自动签到成功没显示通知」后移除静默压制）：
             // 补签一天最多一次（见 alreadyHandled），「今日已签到」类通知不会刷屏，
             // 反而是用户确认「定时任务真的跑了」的唯一信号。
             when {
                 res.outcome == CheckinOutcome.OK ->
-                    Notifier.notify(applicationContext, "${res.title} · ${acc.name}", res.message)
+                    Notifier.notify(applicationContext, "${res.title} · ${acc.display().fullLabel}", res.message)
 
                 // 定时签到：失败只在「不再重试」时报；手动签到：失败也当场报
-                res.outcome != CheckinOutcome.OK && (manual || finalAttempt) ->
-                    Notifier.notify(applicationContext, "${res.title} · ${acc.name}", res.message)
+                res.outcome != CheckinOutcome.OK && (interactive || finalAttempt) ->
+                    Notifier.notify(applicationContext, "${res.title} · ${acc.display().fullLabel}", res.message)
             }
         }
 
         return when {
             !retryable && attempts.all { it.second.outcome == CheckinOutcome.OK } -> Result.success()
             // 可重试且未到上限：自排 10 分钟后的下一轮（固定节奏，见 enqueueRetry）
-            retryable && !finalAttempt && !manual -> {
+            retryable && !finalAttempt && !interactive -> {
                 DailySchedule.enqueueRetry(
                     applicationContext, DailySchedule.WORK_WB, WorkBuddyWorker::class.java,
                     chainId, attempt + 1,

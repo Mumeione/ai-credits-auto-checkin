@@ -3,6 +3,8 @@ package com.example.checkin.worker
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.example.checkin.data.RunStateStore
+import com.example.checkin.data.scheduledRunStatus
 import com.example.checkin.data.TokenStore
 import com.example.checkin.data.TraeAccount
 import com.example.checkin.notify.Notifier
@@ -47,6 +49,10 @@ class TraeWorker(context: Context, params: WorkerParameters) :
         DailySchedule.scheduleNext(applicationContext, DailySchedule.WORK_TRAE, TraeWorker::class.java)
         // 手动签到：每个账号的结果当场通知，失败不进退避（用户点了就是要立刻看到结果）
         val manual = inputData.getBoolean(DailySchedule.KEY_MANUAL, false)
+        val origin = inputData.getString(DailySchedule.KEY_ORIGIN)
+            ?: if (manual) DailySchedule.ORIGIN_MANUAL else DailySchedule.ORIGIN_SCHEDULED
+        // 手动 / 首次打开补签都属于「用户交互式」：当场通知，失败不续接 10 分钟重试链
+        val interactive = manual || origin == DailySchedule.ORIGIN_CATCHUP
         // 重试链当前轮次（链首任务由排程器写入 1；重试轮由 enqueueRetry 递增）
         val attempt = inputData.getInt(DailySchedule.KEY_ATTEMPT, 1)
         val chainId = inputData.getString(DailySchedule.KEY_CHAIN)
@@ -62,7 +68,7 @@ class TraeWorker(context: Context, params: WorkerParameters) :
             if (index > 0) delay(ACCOUNT_GAP_MS + Random.nextLong(ACCOUNT_GAP_JITTER_MS))
             // signIn 可能已刷新 Token 并写入 store，必须用返回的「最新账号」写 lastResult，
             // 否则旧 acc 会把刚换新的 Token 又覆盖回去
-            val (latest, result) = signIn(store, acc, manual, attempt)
+            val (latest, result) = signIn(store, acc, interactive, attempt)
             store.updateTraeAccount(latest.copy(lastResult = result.message))
             attempts.add(latest to result)
         }
@@ -71,18 +77,28 @@ class TraeWorker(context: Context, params: WorkerParameters) :
         // attempt 即本次是第几轮（1 起算）
         val finalAttempt = !retryable || attempt >= DailySchedule.MAX_RUN_ATTEMPTS
 
+        // 只有定时/重试链写「当日自动签到状态」；手动与首次打开补签不覆盖它
+        if (origin == DailySchedule.ORIGIN_SCHEDULED) {
+            val status = scheduledRunStatus(
+                allOk = attempts.all { it.second.outcome == CheckinOutcome.OK },
+                retryable = retryable,
+                finalAttempt = finalAttempt,
+            )
+            RunStateStore(applicationContext).record(DailySchedule.WORK_TRAE, cnToday(), status)
+        }
+
         attempts.forEach { (acc, res) ->
             // 成功一律通知（2026-09-18 用户反馈「自动签到成功没显示通知」后移除静默压制）：
             // 补签一天最多一次（见 alreadyHandled），「今日已签到」类通知不会刷屏，
             // 反而是用户确认「定时任务真的跑了」的唯一信号。
             when {
                 res.outcome == CheckinOutcome.OK ->
-                    Notifier.notify(applicationContext, "${res.title} · ${acc.name}", res.message)
+                    Notifier.notify(applicationContext, "${res.title} · ${acc.display().fullLabel}", res.message)
 
                 // 定时签到：失败只在「不再重试」时报，避免重试期间反复打扰；
                 // 手动签到：失败也当场报，用户等着结果呢
-                res.outcome != CheckinOutcome.OK && (manual || finalAttempt) ->
-                    Notifier.notify(applicationContext, "${res.title} · ${acc.name}", res.message)
+                res.outcome != CheckinOutcome.OK && (interactive || finalAttempt) ->
+                    Notifier.notify(applicationContext, "${res.title} · ${acc.display().fullLabel}", res.message)
             }
         }
 
@@ -90,7 +106,7 @@ class TraeWorker(context: Context, params: WorkerParameters) :
             !retryable && attempts.all { it.second.outcome == CheckinOutcome.OK } -> Result.success()
             // 可重试且未到上限：自排 10 分钟后的下一轮（固定节奏，见 enqueueRetry）；
             // 不用 Result.retry()——WorkManager 自带退避是「间隔 × 轮次」，会越排越疏
-            retryable && !finalAttempt && !manual -> {
+            retryable && !finalAttempt && !interactive -> {
                 DailySchedule.enqueueRetry(
                     applicationContext, DailySchedule.WORK_TRAE, TraeWorker::class.java,
                     chainId, attempt + 1,

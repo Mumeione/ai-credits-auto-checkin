@@ -21,9 +21,9 @@ android {
         targetSdk = 35
         // versionCode 必须严格递增，否则覆盖安装会报「应用未安装」
         // （v1.0.0 已发布为 versionCode 1；v1.1.x 使用 2；v1.2.0 使用 3；
-        //   v1.3.0 使用 4；v1.4.0 使用 5；v1.4.1 使用 6；v1.4.2 使用 7）
-        versionCode = 7
-        versionName = "1.4.2"
+        //   v1.3.0 使用 4；v1.4.0 使用 5；v1.4.1 使用 6；v1.4.2 使用 7；v1.5.0 使用 8）
+        versionCode = 8
+        versionName = "1.5.0"
     }
 
     signingConfigs {
@@ -97,4 +97,8 @@ dependencies {
     // AndroidX 基础
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-ktx:1.9.2")
+
+    // 纯逻辑单元测试（身份键/补签策略）
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
