@@ -2,6 +2,51 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循语义化版本。
 
+## [1.5.0] · 2026-12-27
+
+界面重构、打开 App 补签规则收紧、账号识别/显示名/去重增强，并切到本机 Windows JDK/SDK 构建。
+
+### 新增 / 界面
+
+- **全新白底 + 低饱和柔和蓝 UI**：纯 Kotlin 代码建视图（`ui/UiKit.kt` 统一视觉规范），
+  顶部标题/日期、平台概览卡片（账号数 + 当日自动签到状态）、两个签到主按钮、查询积分、
+  胶囊分段 Tab、圆角账号卡片、导入面板与结果弹窗；主色由高饱和蓝改为柔和蓝 `#5B87E0`
+- **单平台账号列表最多显示 3 张卡片**：超过 3 个账号时列表区域内部竖向滚动，不再把整页拉长
+- **账号卡片/通知显示「昵称 + 脱敏尾号」**：取不到昵称才回退「账号N」，过期/失败提示能分辨具体账号
+  - WorkBuddy：`wb_nickname` + `wb_phone_tail`（仅后 4 位）
+  - Trae：`trae_nickname` + `trae_phone_hint`（客户端已脱敏号码归一为 `138**88` 形式，取不到用 ID 后 4 位）
+- **线条 App 图标**：日历 + 对勾自适应图标（`ic_launcher_foreground.xml` + `mipmap-anydpi-v26`），
+  替换 Manifest 未配置图标导致的默认安卓图标
+
+### 签到逻辑
+
+- **打开 App 不再无条件自动签到**
+  - `DailySchedule.ensureScheduled` 仅确保下一次定时任务在队列里，删除原先「当天无任务记录就补跑」逻辑
+  - 新增 `RunStateStore` 记录每个平台每天的自动签到状态（`SUCCESS / FAILED / RETRYING`）与「当日首次打开」日期
+  - 新增 `OpenCatchup`：仅当**当日首次打开 App** + 该平台当天自动签到**最终失败** + 今日未补签 + 有账号时，
+    投递一次 `origin=catchup` 补签任务（单轮执行，不续接 10 分钟重试链）
+  - 定时任务完全没跑（`MISSED`）只显示「今日未执行」提示，由用户手动签到；非当日首次打开永不自动签
+  - 手动签到/首次打开补签不覆盖自动签到状态；版本升级时清理旧版 `_catchup` 遗留任务
+- **去重与清理**
+  - 账号身份改为多身份键匹配（WorkBuddy `sub/uid/preferred_username`、Trae `data.id`），任意键交集即同账号覆盖更新
+  - `TokenStore` 增删改统一加进程内互斥锁，导入按钮防连点，消除并发读改写导致的重复添加
+  - 启动/导入时自动清理旧版 `$wbEncrypted` 无效占位凭据、合并历史重复账号
+- `Jwt` 改用 `java.util.Base64`；补充 JVM 单元测试覆盖身份键匹配、展示名规则与首次打开补签策略
+
+### 提取脚本
+
+- `extract_tokens.py` 输出新增脱敏元数据：`trae_user_id`、`trae_nickname`、`trae_phone_hint`、
+  `wb_uid`、`wb_nickname`、`wb_phone_tail`（只输出尾号/脱敏提示，不输出完整手机号）
+- WorkBuddy 5.13.x 起 `workbuddy-desktop.info` 的 accessToken/refreshToken 改为 `$wbEncrypted`
+  加密信封：脚本自动通过 WorkBuddy 客户端本地密钥解密，兼容旧版明文格式与 `~/.workbuddy/auth` 新路径
+
+### 构建与文档
+
+- 构建改为本机 Windows 原生 JDK 17 + Android SDK（`gradlew.bat`），不再需要 WSL / Linux
+- `settings.gradle.kts` 配置阿里云镜像仓库并移除与全局 init 脚本冲突的 `FAIL_ON_PROJECT_REPOS`
+- README / 开发文档 / 项目结构说明同步更新（去 WSL 说明、补签规则、脱敏字段、图标、构建命令）
+- `versionCode` 7 → 8、`versionName` → 1.5.0
+
 ## [1.4.2] · 2026-09-18
 
 2026-09-18 实测反馈四问题的修复版：通知可见性、状态同步、弹窗约束、字段清理。

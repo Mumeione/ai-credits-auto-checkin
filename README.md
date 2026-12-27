@@ -34,18 +34,20 @@
 
 ## 功能特性
 
-| 功能                 | 说明                                                                                                                                        |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| **多账号签到**          | 每个平台支持任意数量的账号，自动编号为「账号N」，循环签到；账号之间间隔 3 秒 + 0\~2 秒抖动防风控。⚠️ Trae 有**设备级去重**：同机多账号每天只有第一个能签成（见常见问题）                                          |
-| **Trae 每日签到**      | 自动查询签到状态 → 未签则领取（+150/+200 积分）→ 推送通知；遇到服务端限流（「当前参与用户太多，请稍后重试」）按固定节奏重试，超过次数改为提醒手动签到                                                        |
-| **WorkBuddy 每日签到** | 签到结果随通知一并展示；Token 通过官方插件接口自动续期（refreshToken 轮换写回，参考 [WorkBuddy-Daily](https://github.com/L0NE-6/WorkBuddy-Daily)）                         |
-| **积分查询**           | App 内「查询积分」按钮，遍历全部账号：Trae 展示额度用量（已用 / 总额），WorkBuddy 展示今日签到、本期累计天数与积分；结果以弹窗展示、可长按选中复制                                                      |
-| **一键提取 Token**     | `run.cmd` 双击完成「装依赖 → 提取 → 结果自动进剪贴板」，账号切换后一条命令拿到新 Token                                                                                    |
-| **签到天数口径**         | 平台侧**没有「连续签到天数」字段**：`streak_days` / `checkin_dates` 都是**本期赛季累计**（活动换期一起归零），所以 App 不显示「连续 N 天」。成长中心的 `streak.days` 是**连续登录 PC 端**的天数、与签到无关 |
-| **同一账号覆盖更新**       | 按 JWT 里的稳定身份标识（Trae `data.id` / WorkBuddy `sub`）识别账号；Token 过期后重新提取再粘贴会**覆盖原账号并保留原编号**，不再重复追加                                              |
-| **Token 自动刷新**     | Trae accessToken 失效时自动调用 `ExchangeToken` 换新，并写回**对应账号**；若刷新被拒则通知提醒重新提取                                                                    |
-| **定时签到（8 点档）**     | 每天在**东八区 08:00 起、50 分钟内**随机错峰签到（不晚于 08:50，避开早高峰）；约束不满足（无网络 / 低电量）会自动延后补签，被系统清掉导致当天完全没跑过时开 App 也会补一次（**一天只补一次**）                           |
-| **手动触发**           | 手动签到按钮一键遍历全部账号，导入 Token 后可立即验证是否生效                                                                                                        |
+| 功能                 | 说明 |
+| ------------------ | --------------------------------------------------------------------------------------------------- |
+| **多账号签到**          | 每个平台支持任意数量账号，循环签到；账号间隔 3 秒 + 0~2 秒抖动防风控。单平台账号列表**最多显示 3 张卡片**，超出在列表内滑动查看。⚠️ Trae 有设备级去重：同机多账号每天只有第一个能签成（见常见问题） |
+| **账号显示名**          | 账号卡片与通知显示「**昵称 + 脱敏尾号**」（WorkBuddy 手机尾号；Trae 脱敏手机提示或 ID 后 4 位），取不到昵称才回退「账号N」，Token 过期/签到失败时能分辨是哪一个账号 |
+| **Trae 每日签到**      | 自动查询签到状态 → 未签则领取（+150/+200 积分）→ 推送通知；遇到服务端限流（9074）按固定节奏重试，最多 3 次后提醒手动签到 |
+| **WorkBuddy 每日签到** | 签到结果随通知一并展示；Token 通过官方插件接口自动续期（refreshToken 轮换写回，参考 WorkBuddy-Daily） |
+| **积分查询**           | 遍历全部账号：Trae 展示额度用量（已用 / 总额），WorkBuddy 展示今日签到、本期累计天数与积分；结果弹窗可长按复制 |
+| **一键提取 Token**     | `run.cmd` 双击完成「装依赖 → 提取 → 剪贴板」；自动解密 WorkBuddy 5.13+ 的 `$wbEncrypted` 凭据，输出脱敏展示字段 |
+| **签到天数口径**         | 平台侧没有「连续签到天数」字段：`streak_days` / `checkin_dates` 都是**本期赛季累计**（换期归零）；成长中心 `days` 是连续登录 PC 端的天数，与签到无关，App 不显示「连续 N 天」 |
+| **同一账号覆盖更新**       | 多身份键匹配（WorkBuddy `sub/uid/preferred_username`、Trae `data.id`），任意键命中即覆盖更新并保留原编号；启动/导入时自动清理旧版无效凭据、合并历史重复；导入串行化防连点 |
+| **Token 自动刷新**     | Trae 失效时自动调用 `ExchangeToken` 并写回对应账号；WorkBuddy 自动续期，终端凭据被拒时通知重新提取 |
+| **定时签到（8 点档）**     | 每天东八区 **08:00 起、50 分钟内**随机错峰（不晚于 08:50）；失败后每 10 分钟一轮、最多 3 轮后通知手动处理。**打开 App 不再无条件补签**：仅「当日首次打开 App + 当日自动签到最终失败」自动补签一次；定时任务完全未执行（MISSED）只提示不自动签 |
+| **手动触发**           | 手动签到按钮一键遍历全部账号，导入后立即验证是否生效（提交后按钮防连点） |
+| **界面与图标**         | 白底 + 低饱和柔和蓝按钮的新版原生界面；日历 + 对勾线条自适应图标 |
 
 ***
 
@@ -53,12 +55,12 @@
 
 | 用途            | 依赖                                                                      |
 | ------------- | ----------------------------------------------------------------------- |
-| 提取 Token（电脑端） | Python 3.8+、`pycryptodome`（跑 `run.cmd` 会自动安装，无需手动准备）                    |
-| 编译 APK        | JDK 17、Android SDK（`compileSdk 35` / `build-tools`）、Gradle Wrapper（已内置） |
+| 提取 Token（电脑端） | Python 3.8+、`pycryptodome`（跑 `run.cmd` 自动安装）；解密 WorkBuddy 加密凭据需本机装有 WorkBuddy 客户端 |
+| 编译 APK        | JDK 17、Android SDK（`compileSdk 35` / `build-tools 35`）、Gradle Wrapper（已内置） |
 | 安装到手机         | Android 8.0（API 26）及以上                                                  |
 | Token 来源      | 电脑上已登录的 Trae 桌面端 / WorkBuddy 客户端                                        |
 
-> 编译不强制要求 Android Studio，Windows 命令行（含 WSL2）即可（下文以命令行方式说明）。
+> 编译不强制要求 Android Studio：配置好 JDK 17 与 Android SDK 后，Windows 命令行（cmd / Terminal）即可直接 `gradlew.bat`，**不需要 WSL / Linux**。
 > 提取 Token 需要 Trae / WorkBuddy 的客户端数据文件。
 
 ***
@@ -94,11 +96,14 @@ py extract_tokens.py
 **脚本会自动完成：**
 
 - **Trae**：读取 `storage.json`，取出 `accessToken` / `refreshToken` / 设备号
-  - 设备号取的是 `icube-dc:` 键后缀的 **16 位纯数字 Aha 设备号**，
-    而**不是**  UUID 格式的旧设备号
+  - 设备号取的是 `icube-dc:` 键后缀的 **16 位纯数字 Aha 设备号**，而**不是** UUID 格式的旧设备号
   - 服务端按注册指纹校验设备号，填 UUID 会被当成陌生设备、触发更严格的限流（签到报 `9074`）
-- **WorkBuddy**：读取 `workbuddy-desktop.info`，
+- **WorkBuddy**：读取 `workbuddy-desktop.info`（优先取 `~/.workbuddy/auth` 与旧路径中较新的一份），
   取出 `accessToken` / `refreshToken` 与 `domain`
+  - 5.13.x 起凭据在本地存为 `$wbEncrypted` 加密字段（AES-256-GCM），脚本自动通过本机 WorkBuddy 客户端本地密钥解密，同时兼容旧版明文格式
+- **脱敏展示/去重元数据**（不输出完整手机号）：
+  - WorkBuddy：`wb_uid`、`wb_nickname`、`wb_phone_tail`（仅后 4 位）
+  - Trae：`trae_user_id`、`trae_nickname`、`trae_phone_hint`（脱敏提示，如 `138**88`）
 
 产物为 `checkin_auth.json`，结构如下（值均为占位符）：
 
@@ -109,42 +114,72 @@ py extract_tokens.py
   "trae_device": "<16 位纯数字设备号>",
   "trae_machine_id": "<telemetry.machineId，App 暂未使用，先留档>",
   "trae_expired_at": "<accessToken 到期时间>",
+  "trae_user_id": "<Trae 16 位用户 ID>",
+  "trae_nickname": "<Trae 昵称>",
+  "trae_phone_hint": "<脱敏手机提示，如 138**88>",
   "wb_token": "<WorkBuddy accessToken>",
   "wb_refresh": "<WorkBuddy refreshToken>",
-  "wb_domain": "<WorkBuddy domain>"
+  "wb_domain": "<WorkBuddy domain>",
+  "wb_uid": "<WorkBuddy 用户 UUID>",
+  "wb_nickname": "<WorkBuddy 昵称>",
+  "wb_phone_tail": "<手机号后 4 位>"
 }
 ```
 
+> 多出的展示/去重字段为 1.5.0 新增，旧版 App 会忽略未知字段；完整 Token 仍是敏感信息，只保存在本机 `checkin_auth.json`。
 > 客户端版本更新后文件位置可能变化，若脚本报「路径不存在」，请自行搜索同名文件。
 
-> **账号切换后一键拿 Token** —— 这是最常用的操作，完整流程只有三步：
+> **账号切换后一键拿 Token** —— 完整流程只有三步：
 >
 > 1. 在电脑端把 Trae / WorkBuddy **切换到目标账号并确认已登录**
 > 2. **双击** **`run.cmd`**（自动装依赖 → 提取 → 结果进剪贴板）
 > 3. 打开 App → 点「＋ 添加账号」→ 长按输入框**粘贴** → 点「确认导入」
 >
-> 结果：新账号自动追加并编号为「账号N」；如果是**已有账号续期**，重新提取后粘贴会**覆盖更新原账号**、编号保持不变。
+> 结果：新账号自动追加并编号为「账号N」，同时显示昵称+尾号；如果是**已有账号续期**，重新提取后粘贴会**覆盖更新原账号**、编号保持不变。
 
 ### 2. 导入手机（多账号）
 
 打开 App，点「＋ 添加账号」展开导入区，把 `checkin_auth.json` 的**完整内容**粘贴进输入框 → 点「确认导入」。
 
 - 用 `run.cmd` 提取的话，内容已经在剪贴板里了，**长按输入框 → 粘贴**即可，不用手动开文件
-- 每次导入会**追加**为新账号，自动编号（Trae / WorkBuddy 分别计数为「账号1」「账号2」……）
-- 粘贴相同 Token 会**覆盖更新**对应账号并保留原编号（用于 Token 过期后续期）
+- 卡片和通知显示「昵称 + 脱敏尾号」（取不到昵称回退「账号N」），过期时能分辨具体账号
+- 同一账号（身份键任意命中）会**覆盖更新**并保留原编号与名称；旧版加密占位凭据/历史重复会在启动或导入时自动清理
+- 导入过程中按钮禁用，连续点击不会重复添加
 - 每个平台的账号需在电脑上**分别登录**该账号后跑一次提取脚本（桌面端只保存当前登录账号，没有多账号历史记录）
 - 账号卡片上会显示最近一次签到结果，不需要的账号可直接删除
 
 导入后可用「签到 Trae / 签到 WorkBuddy」按钮立即验证全部账号。
 
-### 3. 构建
+### 3. 构建（Windows 本机，无需 WSL）
 
-```bash
-cd <项目目录>/checkin-app
+首次使用前配置 JDK 17 / Android SDK 环境变量（以下为示例，按本机实际安装路径调整）：
 
-./gradlew assembleDebug     # 调试包
-./gradlew assembleRelease   # 签名 release 包（需自备 keystore，见下）
-# 产物：app/build/outputs/apk/{debug,release}/
+```bat
+set JAVA_HOME=<JDK 17 安装目录>
+set ANDROID_HOME=<Android SDK 目录>
+```
+
+> 当前开发机已配置好本地 JDK 17 与 Android SDK；首次构建会自动下载 Gradle 8.7 与缺失的 Android SDK Platform 35。
+
+```bat
+cd checkin-app
+
+rem 调试包
+gradlew.bat assembleDebug
+rem 签名 release 包（需自备 keystore，见下）
+gradlew.bat assembleRelease
+rem 产物：app\build\outputs\apk\debug 或 release
+```
+
+在终端里如果是 PowerShell，也可用 `.\gradlew.bat assembleDebug`。
+
+**构建校验：**
+
+```bat
+set "AAPT=%ANDROID_HOME%\build-tools\35.0.0\aapt2.exe"
+set "APKSIGNER=%ANDROID_HOME%\build-tools\35.0.0\apksigner.bat"
+"%AAPT%" dump badging app\build\outputs\apk\release\app-release.apk | findstr "package"
+"%APKSIGNER%" verify --print-certs app\build\outputs\apk\release\app-release.apk
 ```
 
 **自签名 keystore**：仓库不包含任何签名文件，请自行生成一套（首次使用需替换 `keystore.properties` 中的口令）：
@@ -175,10 +210,11 @@ keyPassword=<你的密钥口令>
 ```
 Auto_Checkin/
 ├── run.cmd                      # 电脑端一键脚本：装依赖 → 提取 → 结果复制到剪贴板（纯 ASCII + CRLF）
-├── extract_tokens.py            # 电脑端：提取并解密两平台 Token → checkin_auth.json
+├── extract_tokens.py            # 电脑端：提取并解密两平台 Token + 脱敏展示字段 → checkin_auth.json
 ├── checkin_auth.json            # 提取产物（敏感文件，务必勿提交 git）
+├── docs/                        # 方案与设计稿（UI 预览、App 图标 SVG、更新方案）
 └── checkin-app/                 # 安卓工程
-    ├── settings.gradle.kts
+    ├── settings.gradle.kts      # 仓库配置（含阿里云镜像）
     ├── build.gradle.kts
     ├── gradle.properties
     ├── keystore.properties      # 签名配置（敏感文件，务必勿提交 git）
@@ -187,62 +223,78 @@ Auto_Checkin/
     └── app/
         ├── build.gradle.kts     # 依赖与构建配置
         ├── proguard-rules.pro   # release 混淆与压缩保留规则
-        └── src/main/
-            ├── AndroidManifest.xml
-            └── java/com/example/checkin/
-                ├── MainActivity.kt          # UI：多账号列表 / 导入 / 手动签到 / 积分查询
-                ├── data/
-                │   ├── TokenStore.kt        # DataStore 多账号凭据存储
-                │   └── Jwt.kt               # 读 JWT payload，取稳定账号标识（用于覆盖更新）
-                ├── network/ApiClient.kt     # OkHttp 封装（保留 HTTP 状态码）
-                ├── notify/Notifier.kt       # 系统通知（含 Android 13+ 权限处理）
-                └── worker/
-                    ├── DailySchedule.kt     # 每日排程：8 点档窗口（08:00-08:50）、错峰、补签、固定间隔重试
-                    ├── CheckinOutcome.kt    # 单账号结果归类：OK / 可重试 / 终止
-                    ├── Attempt.kt           # 单账号一次签到结果（两个 Worker 共用）
-                    ├── WbCheckinGate.kt     # WorkBuddy 签到互斥闸门（手动签到 vs 定时链）
-                    ├── CnTime.kt            # 活动时区（东八区）下的「今天」
-                    ├── WbFields.kt          # WorkBuddy 服务端字段的安全读取（字段缺失 ≠ 值为 0）
-                    ├── TraeApi.kt           # Trae 签到 / 积分 / Token 刷新 API（按账号实例化）
-                    ├── TraeWorker.kt        # Trae 定时任务（遍历全部账号，含限流重试）
-                    ├── WorkBuddyWorker.kt   # WorkBuddy 定时任务（遍历全部账号，含 Token 自动续期）
-                    └── WorkBuddyApi.kt      # WorkBuddy 接口层：RT 续期 / 鉴权判定
+        └── src/
+            ├── main/
+            │   ├── AndroidManifest.xml
+            │   ├── res/
+            │   │   ├── drawable/ic_launcher_foreground.xml  # 日历+对勾线条图标前景
+            │   │   ├── mipmap-anydpi-v26/ic_launcher*.xml   # 自适应图标
+            │   │   └── values/colors.xml
+            │   └── java/com/example/checkin/
+            │       ├── MainActivity.kt          # UI：概览 / 账号列表 / 导入 / 手动签到 / 查询积分
+            │       ├── ui/UiKit.kt              # 视觉规范：颜色 / 圆角 / 按钮样式
+            │       ├── data/
+            │       │   ├── TokenStore.kt        # 多账号凭据存储 + 多身份键去重 + 清理迁移
+            │       │   ├── AccountIdentity.kt   # 身份键匹配 / 展示名（昵称+尾号）纯逻辑
+            │       │   ├── RunStateStore.kt     # 每日自动签到状态 / 首次打开 / 补签标记
+            │       │   └── Jwt.kt               # 读 JWT payload，取稳定标识与展示信息
+            │       ├── network/ApiClient.kt     # OkHttp 封装（保留 HTTP 状态码）
+            │       ├── notify/Notifier.kt       # 系统通知（含 Android 13+ 权限处理）
+            │       └── worker/
+            │           ├── DailySchedule.kt     # 每日排程：8 点档窗口、重试链、补签任务入队
+            │           ├── OpenCatchup.kt       # 首次打开补签决策与入队准备
+            │           ├── OpenCatchupPolicy.kt # 补签判定与每日状态纯逻辑
+            │           ├── CheckinOutcome.kt    # 单账号结果归类：OK / 可重试 / 终止
+            │           ├── Attempt.kt           # 单账号一次签到结果（两个 Worker 共用）
+            │           ├── WbCheckinGate.kt     # WorkBuddy 签到互斥闸门
+            │           ├── CnTime.kt            # 活动时区（东八区）下的「今天」
+            │           ├── WbFields.kt          # WorkBuddy 服务端字段安全读取
+            │           ├── TraeApi.kt           # Trae 签到 / 积分 / Token 刷新 API
+            │           ├── TraeWorker.kt        # Trae 定时任务
+            │           ├── WorkBuddyWorker.kt   # WorkBuddy 定时任务
+            │           └── WorkBuddyApi.kt      # WorkBuddy 接口层：RT 续期 / 鉴权判定
+            └── test/java/com/example/checkin/   # 纯逻辑 JVM 单测（身份匹配 / 补签策略）
 ```
 
-主要依赖：`androidx.work`（任务调度）、`OkHttp`（网络）、`DataStore`（凭据存储），无第三方 UI 框架。
+主要依赖：`androidx.work`（任务调度）、`OkHttp`（网络）、`DataStore`（凭据/状态存储），无第三方 UI 框架。
 所有 UI 都是 Kotlin 代码直接构建的，没有 `res/layout` 布局文件。
 
 ***
 
 ## 工作原理
 
-`MainActivity.onCreate` 调用 `DailySchedule.ensureScheduled`，为两个平台各排一条**一次性任务自链**（不是 `PeriodicWorkRequest`）：
+`MainActivity.onCreate` 调用 `DailySchedule.ensureScheduled`，为两个平台各排一条**一次性任务自链**（不是 `PeriodicWorkRequest`），**只负责排程，不再触发补签**：
 
-- 执行窗口：**东八区 08:00 起、50 分钟内**（即 08:00-08:50，由 `JITTER_MINUTES` 决定），在窗口内随机取一个落点，避免和其他自动签到脚本在整点抢同一个高峰
+- 执行窗口：**东八区 08:00 起、50 分钟内**（即 08:00–08:50，由 `JITTER_MINUTES` 决定），在窗口内随机取一个落点，避免整点抢高峰
 - 约束：网络已连接 + 电量不低
-- 每次跑完再把下一天排上（唯一任务名带目标日期，重复排程天然幂等）
+- 每次跑完再把下一天排上（唯一任务名带目标日期，重复排程天然幂等）；执行器是 WorkManager，不需要常驻服务
 
-**补签：一天只走一次轮询**
+**失败重试与当日状态**
 
-1. 窗口内条件不满足（无网络 / 低电量）时，WorkManager 会把任务一直挂在队列里，条件恢复后立刻执行，哪怕已经是下午
-2. 服务端限流（`9074`）时 Worker 失败后自排 **10 分钟**后的下一轮，**最多 3 次**即收手：
-   限流是服务端整体容量问题，长时间反复请求既签不上、又徒增风控暴露面，
-   所以到次数就停，并推一条通知提醒你**手动到客户端签到**
-3. 后台被国产 ROM 清掉、导致当天**一次都没跑过**时，下次打开 App 补跑一次（一天最多一次；结果照常通知，成功或「今日已签到」都会推送）
+1. 服务端限流（`9074`）等可重试失败 → 10 分钟后自动重试一轮，**最多 3 次**（约 20 分钟内跑完）即收手
+2. Worker 把当日自动签到结果写入 `RunStateStore`：`SUCCESS / RETRYING / FAILED`；只由定时/重试链写入，手动签到与首次打开补签不会覆盖它
+3. 失败通知只在「不再重试」的那一轮发出，成功（含「今日已签到」）一律通知，用来确认定时任务真的跑了
 
-第 3 条只在「今天完全没有任务记录」时生效：当天已经跑过（**哪怕失败**）就不再补，
-失败就靠通知提示手动签到 / 报服务端错误码。否则每打开一次 App 都会重发一整条重试链，
-反而把「收紧请求量、别硬刚限流」的意图抵消掉。
+**打开 App 的补签规则（1.5.0 起）**
 
-WorkManager 负责「最终一定会执行」：App 被划掉、设备重启后任务都会自动恢复。Worker 执行完即释放进程，**没有常驻服务**。
+| 场景 | 行为 |
+| --- | --- |
+| 当日**首次**打开 App，且该平台当日自动签到**最终失败** | 自动补签 **1 次**（单轮执行，不接入 10 分钟重试链） |
+| 当日首次打开，但自动签到成功 / 仍在重试 / 尚未到窗口 | 不签到，只展示状态 |
+| 当日首次打开，但定时任务**完全没跑**（被 ROM 清理等，`MISSED`） | 不自动签到；页面显示「今日未执行」，由用户点手动签到 |
+| 当日**非首次**打开 App | 永不自动签到 |
+| 点击「Trae 签到 / WorkBuddy 签到」按钮 | 始终允许手动执行 |
 
-**多账号流程**：Worker 启动后读取对应平台的全部账号，逐个签到；账号之间间隔 3 秒 + 0\~2 秒抖动（参考实现 [trae-check](https://github.com/inlayin/trae-check) 用的是固定 2 秒，这里更保守）。每个账号的签到结果（含失效、异常）会写回账号卡片展示，通知标题带账号名。Trae 的 Token 刷新结果也会写回对应账号自己，互不干扰。WorkBuddy 每次续期都会**轮换 refreshToken**，所以「手动签到」与定时链之间用互斥闸门（`WbCheckinGate`）串行，避免两边同时刷新把对方的凭据顶掉。
+- 「首次打开」按东八区自然日持久化记录；同一天切后台再回来不重复计数
+- 两个平台独立判定：只有失败的那个平台触发补签；补签任务使用独立唯一名，确保一天最多一次
+
+**多账号流程**：Worker 读取对应平台的全部账号逐个签到，账号之间间隔 3 秒 + 0~2 秒抖动。每个账号结果（含失效、异常）会写回账号卡片，通知标题带「昵称 + 尾号」。Trae 的 Token 刷新写回对应账号；WorkBuddy 每次续期轮换 refreshToken，「手动签到」与定时链通过 `WbCheckinGate` 互斥串行。
 
 其余细节：
 
-- **通知权限**：Android 13+ 在启动时运行时申请；未授权时签到照常静默执行，可进 App 手动查询结果
-- **凭据存储**：多账号列表（JSON）存在应用私有 DataStore 中，不写外部存储；旧版单账号数据首次启动自动迁移
-- **失败通知不刷屏**：Trae 遇限流会按固定节奏重试（10 分钟一轮、最多 3 次），失败通知只在「不再重试」的那一轮发出；签到成功（含「今天本来就已签」）则**每次都通知**——这是确认定时任务真的跑了的主要信号
+- **通知权限**：Android 13+ 启动时运行时申请；未授权时签到照常执行，可进 App 用「查询积分」查看结果
+- **凭据存储**：多账号列表（JSON）存在应用私有 DataStore；旧版单账号数据首次启动自动迁移
+- **身份去重**：`TokenStore` 进程内互斥 + 多身份键匹配；旧版无效加密占位记录与历史重复自动清理/合并
 
 ***
 
@@ -274,6 +326,13 @@ WorkManager 负责「最终一定会执行」：App 被划掉、设备重启后�
 
 **Q：通知里没看到结果？**
 先检查应用通知权限（Android 13+ 需手动授权），再进 App 用「查询积分」确认签到状态——签到本身不受通知权限影响。
+（通知标题现在带「平台·昵称 + 脱敏尾号」，例如 `WorkBuddy 签到失败 · 示例昵称（尾号1234）`，可以直接定位账号。）
+
+**Q：打开 App 会自动签到吗？**
+不会。1.5.0 起打开 App 只负责排程下一次定时任务，不再无条件补签：
+- 只有**当日首次打开 App** + 该平台当日自动签到**最终失败**（定时链 3 轮都失败）时，才自动补签 **1 次**；
+- 定时任务**完全没跑**（如被 ROM 清理，页面显示「今日未执行」）→ 不自动签，请点「签到」按钮手动执行；
+- 当日已经打开过 App、之后再次打开 → 永不自动签到；手动按钮随时可用。
 
 **Q：定时签到总不跑 / 后台被杀？**App 没有常驻后台服务，靠 WorkManager 定时唤醒；但国产 ROM 的省电策略可能把定时任务连根清掉（尤其息屏数小时后），WorkManager 的「最终执行」保证在这类强杀面前会失效。建议手动给本 App 放行：
 
@@ -281,10 +340,13 @@ WorkManager 负责「最终一定会执行」：App 被划掉、设备重启后�
 - **电池策略**：改为「无限制 / 不优化」，不要放进深度休眠或省电严格档
 - **后台运行**：允许「后台活动 / 后台弹出界面」；多任务界面里下拉锁定卡片更稳
 - **通知权限**：Android 13+ 单独一项运行时授权，见上一条
-- 兜底机制：即使任务被清掉，当天**一次都没跑过**时下次打开 App 会自动补签一次（一天最多一次）；当天已经跑过（哪怕失败）就不再补，由通知提示手动签到。
+- **兜底机制**：定时任务最终失败且当日首次打开 App 时自动补签一次；若定时任务被清掉完全没跑（页面提示「今日未执行」），不自动签，请手动点签到按钮。
 
 **Q：提示「请重新提取 Token」？**
 说明 Trae 的 refreshToken 刷新被服务端拒绝了。在电脑上重新跑一次 `run.cmd`，把新产出的 `checkin_auth.json` 粘贴回 App 即可。
+
+**Q：WorkBuddy 凭据以前能导入，现在提示 Token 无效？**
+WorkBuddy 5.13.x 起把本地 `workbuddy-desktop.info` 里的 accessToken / refreshToken 改成加密字段（`$wbEncrypted` 信封），旧版提取脚本会把整个加密对象写进 `wb_token`，App 拿它当 Bearer 请求就会鉴权失败。用新版 `run.cmd` 重新提取即可，脚本会自动通过本机 WorkBuddy 客户端密钥解密并输出明文 Token。
 
 **Q：Trae 提示「当前参与用户太多，请稍后重试」？**
 这是 Trae 服务端**限流**（错误码 `9074`）。**首要看** **`x-device-id`** 是否正确
@@ -306,9 +368,18 @@ Trae **同一台设备每天只有第一个账号能签成**，这是平台的�
 - 多账号要都签上，现实解法是**一个账号配一台设备**
 
 **Q：重新粘贴同一个账号，为什么编号没变/还是多了一个账号？**
-编号没变说明识别成功、走的正是「覆盖更新」。识别依据是 Token 里的稳定用户标识
-（Trae `data.id` / WorkBuddy `sub`），所以 Token 轮换后依然认得出来，**编号会保持原样、不会新增账号**。
+1.5.0 起编号不变说明识别成功、走的正是「覆盖更新」。识别依据从单一 Token 摘要升级为**多身份键**：
+WorkBuddy 同时比对 `sub`、`account.uid`、`preferred_username`，Trae 比对 `data.id`，任意一个键相同即同一账号；
+Token 轮换后依然认得出来，**编号保持不变、不会新增**。同时：
+- 旧版把 `$wbEncrypted` 加密对象当 Token 导入的无效占位记录，会在启动/导入时自动清理；
+- 历史遗留的重复条目会按身份键自动合并；
+- 导入流程加了互斥锁与按钮禁用，连续点两次不会并发写入重复账号。
 注意：Trae 与 WorkBuddy 分别计数，粘贴一份同时含两平台字段的 JSON 会各更新/新增一个账号。
+
+**Q：账号卡片上的昵称/尾号是哪来的？会不会泄露隐私？**
+展示名优先取提取脚本输出的脱敏字段：WorkBuddy 为昵称 + 手机号后 4 位（`wb_nickname` / `wb_phone_tail`），
+Trae 为昵称 + 脱敏手机提示（如 `138**88`）或用户 ID 后 4 位；取不到昵称时回退「账号N」。
+提取脚本**只输出尾号/脱敏提示，不输出完整手机号**；这些展示字段只保存在本机 App 私有存储里，用于卡片与通知区分账号。
 
 **Q：App 里为什么没有「连续签到天数」？**
 因为 WorkBuddy 平台侧没这个字段：`checkin-activity-status` 的 `streak_days` / `checkin_dates`
@@ -332,8 +403,8 @@ WorkManager 的任务是「尽量」而非「精确」执行，会受系统省�
 如果这个时段没跑成：
 
 - 任务还挂在队列里（没网、低电量）→ 条件恢复后会自动补跑；
-- 任务已经跑完但失败（比如服务端限流）→ **当天不再自动补**，会推一条通知提醒你手动到客户端签到；
-- 当天**完全没有任务记录**（比如被 ROM 清掉）→ 打开 App 时会补跑一次。
+- 任务 3 轮重试后仍然失败 → 若这是**当日首次打开 App**，会自动补签 1 次，否则由通知提示手动签到；
+- 当天**完全没有任务记录**（比如被 ROM 清掉，页面显示「今日未执行」）→ 不自动签到，请手动点按钮。
 
 **Q：怎么把签到时间改到别的时段？**
 改 `DailySchedule.kt`：
@@ -367,6 +438,7 @@ git ls-files | grep -Ei "checkin_auth|keystore|\.jks|\.apk"
 （`git filter-repo`）或删除仓库重建，并且**立即去平台重新提取 / 作废旧 Token**。
 
 App 自身的隐私行为：Token 只保存在应用私有存储中，仅用于向 Trae / WorkBuddy 官方域名发起签到请求，不上传到任何第三方服务器。
+提取与展示仅使用脱敏字段（手机号尾号 / 脱敏提示，如 `138**88`），不输出、不存储完整手机号；代码、文档与测试样例均使用虚构占位数据。
 
 ***
 

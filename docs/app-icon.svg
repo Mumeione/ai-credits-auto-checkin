@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Auto Checkin icon">
+  <!-- 自适应图标安全区：内容位于中心 66% 范围内 -->
+  <rect width="512" height="512" rx="112" fill="#EEF4FD"/>
+  <!-- 日历卡片外框 -->
+  <rect x="128" y="140" width="256" height="242" rx="58" fill="#FFFFFF" stroke="#5B87E0" stroke-width="24"/>
+  <!-- 顶部装订环 -->
+  <path d="M192 112V162M320 112V162" fill="none" stroke="#5B87E0" stroke-width="24" stroke-linecap="round"/>
+  <!-- 对勾（签到完成） -->
+  <path d="M188 274L232 318L326 224" fill="none" stroke="#5B87E0" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

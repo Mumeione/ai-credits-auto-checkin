@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Auto Checkin 线条 App 图标预览</title>
+<style>
+  :root{--blue:#5B87E0;--bg:#EEF4FD;--ink:#111827;--sub:#6B7280}
+  *{box-sizing:border-box}
+  body{margin:0;padding:36px 24px 48px;background:#EFF2F7;color:var(--ink);
+       font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  .wrap{max-width:820px;margin:0 auto}
+  h1{font-size:21px;margin:0 0 6px;letter-spacing:-.3px}
+  p.lead{margin:0 0 24px;color:var(--sub);font-size:13px}
+  .card{background:#fff;border-radius:22px;padding:26px;box-shadow:0 10px 30px rgba(15,23,42,.06);margin-bottom:18px}
+  .hero{display:flex;align-items:center;gap:28px;flex-wrap:wrap}
+  .hero .big{width:240px;height:240px;flex:0 0 auto}
+  .hero .big img{width:100%;height:100%;display:block}
+  .hero h2{margin:0 0 10px;font-size:17px}
+  .hero ul{margin:0;padding-left:18px;color:var(--sub);font-size:13px;line-height:1.9}
+  .sizes{display:flex;align-items:flex-end;gap:28px;flex-wrap:wrap}
+  .size{text-align:center;color:var(--sub);font-size:11px}
+  .size img{display:block;margin:0 auto 8px;border-radius:22%}
+  .scale{display:flex;gap:16px;margin-top:20px;flex-wrap:wrap}
+  .chip{width:120px;border-radius:18px;padding:18px 0;display:flex;flex-direction:column;align-items:center;gap:10px;font-size:11px;color:var(--sub)}
+  .chip img{width:64px;height:64px;border-radius:22%}
+  .chip.light{background:#fff;border:1px solid #E5E7EB}
+  .chip.gray{background:#E5E7EB}
+  .chip.dark{background:#1F2937;color:#D1D5DB}
+  .note{font-size:11.5px;color:var(--sub);margin-top:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Auto Checkin · 线条 App 图标</h1>
+  <p class="lead">日历 + 对勾，单色柔和蓝线条；纯矢量，适配 Android 自适应图标安全区</p>
+
+  <div class="card hero">
+    <div class="big"><img src="app-icon.svg" alt="Auto Checkin icon"></div>
+    <div>
+      <h2>设计说明</h2>
+      <ul>
+        <li>图形：圆角日历卡片 + 顶部装订环 + 居中完成对勾</li>
+        <li>颜色：线条 <b>#5B87E0</b>（与新版按钮同色），底色 <b>#EEF4FD</b></li>
+        <li>线宽：主体 24 / 对勾 30（512 画布），圆头圆角，小尺寸仍清晰</li>
+        <li>安全区：全部图形落在中心 66% 范围，裁切圆形/方形都不丢内容</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size:15px;margin:0 0 18px">不同尺寸下的效果</h2>
+    <div class="sizes">
+      <div class="size"><img src="app-icon.svg" width="120" height="120">120 px</div>
+      <div class="size"><img src="app-icon.svg" width="72" height="72">72 px</div>
+      <div class="size"><img src="app-icon.svg" width="56" height="56">56 px</div>
+      <div class="size"><img src="app-icon.svg" width="40" height="40">40 px</div>
+      <div class="size"><img src="app-icon.svg" width="28" height="28">28 px</div>
+    </div>
+    <div class="scale">
+      <div class="chip light"><img src="app-icon.svg" alt="">浅色背景</div>
+      <div class="chip gray"><img src="app-icon.svg" alt="">灰色背景</div>
+      <div class="chip dark"><img src="app-icon.svg" alt="">深色背景</div>
+    </div>
+    <div class="note">注：矢量文件为 docs/app-icon.svg，后续会转为 Android VectorDrawable 前景层与自适应图标背景色。</div>
+  </div>
+</div>
+</body>
+</html>

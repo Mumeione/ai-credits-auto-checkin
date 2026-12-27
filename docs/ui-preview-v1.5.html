@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto Checkin v1.5 UI 预览</title>
+<style>
+  :root{
+    --blue:#5B87E0; --blue-deep:#3E6FC2; --blue-soft:#F1F6FE; --blue-line:#DCE7FA;
+    --ink:#111827; --sub:#6B7280; --faint:#9CA3AF;
+    --line:#E5E7EB; --panel:#F8FAFF; --green:#16A34A; --red:#DC2626; --amber:#D97706;
+  }
+  *{box-sizing:border-box; -webkit-font-smoothing:antialiased}
+  body{
+    margin:0; padding:34px 20px 46px; background:#EFF2F7; color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  .page-head{max-width:900px; margin:0 auto 24px; display:flex; align-items:flex-end; justify-content:space-between; gap:16px}
+  .page-head h1{font-size:22px; margin:0 0 6px; letter-spacing:-.3px}
+  .page-head p{margin:0; color:var(--sub); font-size:13px}
+  .tag{font-size:12px; color:var(--blue-deep); background:#E4EDFC; padding:6px 11px; border-radius:999px; white-space:nowrap}
+  .stage{max-width:900px; margin:0 auto; display:flex; gap:34px; flex-wrap:wrap; justify-content:center; align-items:flex-start}
+  .phone-wrap{text-align:center}
+  .phone-label{font-size:13px; color:var(--sub); margin-top:14px}
+  .phone{
+    width:360px; height:812px; background:#fff; border-radius:42px; padding:10px;
+    box-shadow:0 22px 55px rgba(15,23,42,.14), 0 0 0 1px rgba(15,23,42,.06);
+  }
+  .screen{width:100%; height:100%; border-radius:33px; overflow:hidden; background:#fff; position:relative}
+  .statusbar{height:30px; padding:8px 22px 0; display:flex; justify-content:space-between; font-size:11px; font-weight:600; color:var(--ink)}
+  .status-icons{display:flex; gap:5px; align-items:center}
+  .status-icons i{display:block; width:15px; height:9px; border:1.5px solid var(--ink); border-radius:2px; position:relative}
+  .status-icons i:after{content:""; position:absolute; left:1.5px; top:1.5px; bottom:1.5px; right:4px; background:var(--ink); border-radius:1px}
+  .content{padding:8px 20px 16px; height:calc(100% - 30px); overflow:hidden}
+
+  /* 顶部 */
+  .topbar{display:flex; align-items:flex-start; justify-content:space-between; margin-top:8px}
+  .topbar h2{font-size:24px; margin:0 0 4px; letter-spacing:-.4px; font-weight:700}
+  .topbar .sub{font-size:12.5px; color:var(--sub)}
+  .date-chip{font-size:11.5px; color:var(--blue-deep); background:var(--blue-soft); padding:6px 10px; border-radius:999px; font-weight:600; white-space:nowrap}
+
+  /* 概览 */
+  .overview{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:16px}
+  .tile{background:var(--panel); border:1px solid var(--blue-line); border-radius:16px; padding:11px 13px}
+  .tile-head{display:flex; align-items:center; gap:7px; font-size:12px; color:var(--sub); font-weight:600}
+  .dot-mark{width:18px; height:18px; border-radius:6px; background:var(--blue); color:#fff; font-size:10px; display:inline-flex; align-items:center; justify-content:center; font-weight:700}
+  .tile .num{font-size:22px; font-weight:700; margin-top:7px; line-height:1}
+  .tile .num small{font-size:11.5px; font-weight:500; color:var(--sub); margin-left:4px}
+  .tile .meta{font-size:11px; color:var(--sub); margin-top:6px}
+  .tile .meta b{color:var(--green); font-weight:600}
+  .tile .meta em{color:var(--amber); font-style:normal; font-weight:600}
+
+  /* 按钮 */
+  .actions{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:13px}
+  .btn{height:48px; border-radius:15px; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:600; letter-spacing:.1px}
+  .btn-primary{background:var(--blue); color:#fff; box-shadow:0 4px 10px rgba(91,135,224,.16)}
+  .btn-primary:active{background:var(--blue-deep)}
+  .btn-soft{height:42px; margin-top:8px; background:var(--blue-soft); color:var(--blue-deep); border-radius:13px; font-size:13.5px; font-weight:600; display:flex; align-items:center; justify-content:center}
+
+  /* 分段 */
+  .seg{display:flex; background:#F3F4F6; border-radius:14px; padding:4px; margin-top:15px}
+  .seg span{flex:1; height:36px; display:flex; align-items:center; justify-content:center; font-size:13px; color:var(--sub); border-radius:11px; font-weight:500}
+  .seg span.on{background:#fff; color:var(--blue-deep); font-weight:600; box-shadow:0 1px 4px rgba(15,23,42,.08)}
+  .seg b{font-weight:600; background:rgba(91,135,224,.14); color:var(--blue-deep); border-radius:999px; padding:1px 6px; margin-left:5px; font-size:11px}
+
+  /* 账号列表：最多显示 3 个，超出内部滚动 */
+  .section-head{display:flex; justify-content:space-between; align-items:center; margin:14px 2px 8px; font-size:12.5px; color:var(--sub)}
+  .section-head strong{color:var(--ink); font-size:14px}
+  .acc-scroll{
+    height:198px; overflow-y:auto; padding-right:4px;
+    scrollbar-width:thin; scrollbar-color:#D5DFEF transparent;
+  }
+  .acc-scroll::-webkit-scrollbar{width:4px}
+  .acc-scroll::-webkit-scrollbar-thumb{background:#D5DFEF; border-radius:99px}
+  .acc-scroll::-webkit-scrollbar-track{background:transparent}
+  .account{display:flex; align-items:center; gap:10px; border:1px solid var(--line); border-radius:15px; padding:9px 10px 9px 11px; margin-bottom:8px; background:#fff}
+  .account:last-child{margin-bottom:0}
+  .avatar{width:36px; height:36px; border-radius:11px; background:var(--blue-soft); color:var(--blue-deep); display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:700; flex:0 0 auto}
+  .acc-body{flex:1; min-width:0}
+  .acc-name{font-size:14px; font-weight:600; letter-spacing:-.1px; display:flex; align-items:center; gap:6px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .tail{font-size:10px; font-weight:600; color:var(--blue-deep); background:var(--blue-soft); border-radius:999px; padding:2px 6px; flex:0 0 auto}
+  .acc-res{font-size:11.5px; color:var(--sub); margin-top:4px; display:flex; align-items:center; gap:5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .res-dot{width:6px; height:6px; border-radius:50%; background:var(--faint); flex:0 0 auto}
+  .res-dot.ok{background:var(--green)} .res-dot.wait{background:var(--amber)}
+  .del{font-size:11px; color:var(--red); background:#FEF2F2; border-radius:9px; padding:6px 8px; flex:0 0 auto}
+  .list-hint{font-size:10.5px; color:var(--faint); text-align:center; margin:6px 0 0}
+  .add{margin-top:10px; height:46px; border:1.5px dashed #B6C8EE; border-radius:15px; background:#FBFDFF; color:var(--blue-deep); font-size:13.5px; font-weight:600; display:flex; align-items:center; justify-content:center; gap:4px}
+  .homebar{position:absolute; left:50%; bottom:8px; width:110px; height:4px; border-radius:99px; background:#111827; opacity:.22; transform:translateX(-50%)}
+
+  /* 导入弹出层 */
+  .backdrop{position:absolute; inset:0; background:rgba(15,23,42,.3); backdrop-filter:blur(1.5px)}
+  .sheet{position:absolute; left:0; right:0; bottom:0; background:#fff; border-radius:26px 26px 0 0; padding:10px 20px 24px; box-shadow:0 -12px 30px rgba(15,23,42,.12)}
+  .grab{width:38px; height:4px; border-radius:99px; background:#D1D5DB; margin:0 auto 16px}
+  .sheet h3{font-size:18px; margin:0 0 5px}
+  .sheet .desc{font-size:12.5px; color:var(--sub); line-height:1.55; margin-bottom:13px}
+  .field-label{font-size:12px; color:var(--sub); font-weight:600; margin:0 0 7px}
+  .textarea{border:1px solid var(--line); background:#F9FAFB; border-radius:14px; padding:11px 12px; font-family:ui-monospace,Consolas,monospace; font-size:11.5px; color:var(--sub); line-height:1.6; height:112px; overflow:hidden}
+  .textarea .k{color:var(--blue-deep)}
+  .helper{display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--sub); margin:10px 2px 14px}
+  .helper i{width:16px; height:16px; border-radius:50%; background:var(--blue-soft); color:var(--blue-deep); font-style:normal; font-size:10px; display:inline-flex; align-items:center; justify-content:center; font-weight:700; flex:0 0 auto}
+  .cancel{text-align:center; font-size:13px; color:var(--sub); padding:12px 0 0; font-weight:500}
+
+  /* 规范条 */
+  .spec{max-width:900px; margin:26px auto 0; background:#fff; border-radius:20px; padding:18px 22px; display:grid; grid-template-columns:repeat(3,1fr); gap:22px; box-shadow:0 8px 24px rgba(15,23,42,.05)}
+  .spec h4{font-size:12.5px; margin:0 0 10px; color:var(--ink)}
+  .swatches{display:flex; gap:10px; flex-wrap:wrap}
+  .sw{display:flex; flex-direction:column; align-items:center; gap:5px; font-size:10px; color:var(--sub)}
+  .sw i{width:28px; height:28px; border-radius:9px; border:1px solid var(--line); display:block}
+  .spec ul{margin:0; padding-left:16px; color:var(--sub); font-size:12px; line-height:1.8}
+  .note{max-width:900px; margin:14px auto 0; font-size:11.5px; color:var(--sub); text-align:center}
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <div>
+    <h1>Auto Checkin · v1.5.0 界面设计稿</h1>
+    <p>白底 + 低饱和柔和蓝按钮 · 纯 Kotlin 原生视图可实现</p>
+  </div>
+  <span class="tag">设计示意 · 账号数据为占位</span>
+</div>
+
+<div class="stage">
+  <!-- 主界面 -->
+  <div class="phone-wrap">
+    <div class="phone">
+      <div class="screen">
+        <div class="statusbar"><span>14:32</span><span class="status-icons"><i></i></span></div>
+        <div class="content">
+          <div class="topbar">
+            <div>
+              <h2>签到助手</h2>
+              <div class="sub">Trae · WorkBuddy 每日自动签到</div>
+            </div>
+            <span class="date-chip">12月27日 · 周日</span>
+          </div>
+
+          <div class="overview">
+            <div class="tile">
+              <div class="tile-head"><span class="dot-mark">T</span>Trae</div>
+              <div class="num">2<small>个账号</small></div>
+              <div class="meta"><b>已签到 1</b> · <em>待签到 1</em></div>
+            </div>
+            <div class="tile">
+              <div class="tile-head"><span class="dot-mark">W</span>WorkBuddy</div>
+              <div class="num">4<small>个账号</small></div>
+              <div class="meta"><b>已签到 2</b> · <em>待签到 2</em></div>
+            </div>
+          </div>
+
+          <div class="actions">
+            <div class="btn btn-primary">Trae 签到</div>
+            <div class="btn btn-primary">WorkBuddy 签到</div>
+          </div>
+          <div class="btn-soft">查询积分</div>
+
+          <div class="seg">
+            <span>Trae<b>2</b></span>
+            <span class="on">WorkBuddy<b>4</b></span>
+          </div>
+
+          <div class="section-head"><strong>账号</strong><span>共 4 个 · 滑动查看</span></div>
+
+          <div class="acc-scroll">
+            <div class="account">
+              <div class="avatar">W</div>
+              <div class="acc-body">
+                <div class="acc-name">示例昵称A<span class="tail">尾号1234</span></div>
+                <div class="acc-res"><span class="res-dot ok"></span>今日已签到 · 本期 +100 积分</div>
+              </div>
+              <div class="del">删除</div>
+            </div>
+            <div class="account">
+              <div class="avatar">W</div>
+              <div class="acc-body">
+                <div class="acc-name">示例昵称B<span class="tail">尾号5678</span></div>
+                <div class="acc-res"><span class="res-dot wait"></span>尚未签到</div>
+              </div>
+              <div class="del">删除</div>
+            </div>
+            <div class="account">
+              <div class="avatar">W</div>
+              <div class="acc-body">
+                <div class="acc-name">123<span class="tail">尾号2468</span></div>
+                <div class="acc-res"><span class="res-dot ok"></span>今日已签到 · 本期 +100 积分</div>
+              </div>
+              <div class="del">删除</div>
+            </div>
+            <div class="account">
+              <div class="avatar">W</div>
+              <div class="acc-body">
+                <div class="acc-name">示例昵称C<span class="tail">尾号1357</span></div>
+                <div class="acc-res"><span class="res-dot"></span>尚未签到</div>
+              </div>
+              <div class="del">删除</div>
+            </div>
+          </div>
+          <div class="list-hint">列表最多展示 3 个 · 上下滑动查看更多</div>
+
+          <div class="add">＋ 添加账号</div>
+        </div>
+        <div class="homebar"></div>
+      </div>
+    </div>
+    <div class="phone-label">主界面 · 默认态（4 个账号 · 列表内部滚动）</div>
+  </div>
+
+  <!-- 导入展开态 -->
+  <div class="phone-wrap">
+    <div class="phone">
+      <div class="screen">
+        <div class="statusbar"><span>14:32</span><span class="status-icons"><i></i></span></div>
+        <div class="content">
+          <div class="topbar">
+            <div>
+              <h2>签到助手</h2>
+              <div class="sub">Trae · WorkBuddy 每日自动签到</div>
+            </div>
+            <span class="date-chip">12月27日 · 周日</span>
+          </div>
+          <div class="overview">
+            <div class="tile">
+              <div class="tile-head"><span class="dot-mark">T</span>Trae</div>
+              <div class="num">2<small>个账号</small></div>
+              <div class="meta"><b>已签到 1</b> · <em>待签到 1</em></div>
+            </div>
+            <div class="tile">
+              <div class="tile-head"><span class="dot-mark">W</span>WorkBuddy</div>
+              <div class="num">4<small>个账号</small></div>
+              <div class="meta"><b>已签到 2</b> · <em>待签到 2</em></div>
+            </div>
+          </div>
+          <div class="actions">
+            <div class="btn btn-primary">Trae 签到</div>
+            <div class="btn btn-primary">WorkBuddy 签到</div>
+          </div>
+          <div class="btn-soft">查询积分</div>
+          <div class="seg">
+            <span>Trae<b>2</b></span>
+            <span class="on">WorkBuddy<b>4</b></span>
+          </div>
+        </div>
+        <div class="backdrop"></div>
+        <div class="sheet">
+          <div class="grab"></div>
+          <h3>添加账号</h3>
+          <div class="desc">粘贴电脑端提取的 checkin_auth.json 内容，自动识别平台；同一账号会覆盖更新并保留原编号与昵称。</div>
+          <div class="field-label">凭据 JSON</div>
+          <div class="textarea">{
+  <span class="k">"wb_token"</span>: "eyJhbGciOi…",
+  <span class="k">"wb_refresh"</span>: "eyJhbGciOi…",
+  <span class="k">"wb_nickname"</span>: "示例昵称B",
+  <span class="k">"wb_phone_tail"</span>: "8820",
+  <span class="k">"wb_domain"</span>: "https://www.workbuddy.cn"
+}</div>
+          <div class="helper"><i>i</i>支持同时包含 Trae / WorkBuddy 字段的扁平 JSON</div>
+          <div class="btn btn-primary">确认导入</div>
+          <div class="cancel">取消</div>
+        </div>
+        <div class="homebar"></div>
+      </div>
+    </div>
+    <div class="phone-label">导入凭据 · 展开态</div>
+  </div>
+</div>
+
+<div class="spec">
+  <div>
+    <h4>配色</h4>
+    <div class="swatches">
+      <div class="sw"><i style="background:#FFFFFF"></i>白底</div>
+      <div class="sw"><i style="background:#5B87E0;border-color:#5B87E0"></i>柔和蓝</div>
+      <div class="sw"><i style="background:#F1F6FE;border-color:#DCE7FA"></i>浅蓝</div>
+      <div class="sw"><i style="background:#111827;border-color:#111827"></i>主文字</div>
+      <div class="sw"><i style="background:#E5E7EB"></i>分割线</div>
+    </div>
+  </div>
+  <div>
+    <h4>组件</h4>
+    <ul>
+      <li>卡片圆角 16dp · 浅灰 1px 描边</li>
+      <li>主按钮高 48dp · 柔和蓝 #5B87E0 · 轻投影</li>
+      <li>账号卡片显示「昵称 + 尾号」标签</li>
+    </ul>
+  </div>
+  <div>
+    <h4>交互</h4>
+    <ul>
+      <li>单平台列表最多展示 3 个，超出内部滑动</li>
+      <li>导入按钮防连点，导入后自动收起</li>
+      <li>查询结果复用弹窗，正文可长按复制</li>
+    </ul>
+  </div>
+</div>
+<div class="note">注：图中昵称、手机尾号、账号数量与签到结果均为设计占位，不代表任何真实账号数据。</div>
+
+</body>
+</html>
