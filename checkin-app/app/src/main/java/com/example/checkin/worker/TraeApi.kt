@@ -269,6 +269,43 @@ class TraeApi(
             json.optString("message").ifBlank { json.optString("msg") }
 
         /**
+         * PKCE 授权码（AuthCode）兑换 accessToken + refreshToken（无需私钥签名，只需公钥）。
+         * 带 `x-cloudide-token: ""` 头与 `DeviceInfo`，错误解析统一走 [TraeExchangeParser.parse]。
+         */
+        suspend fun exchangeAuthCode(
+            authCode: String,
+            codeVerifier: String,
+            deviceId: String,
+            machineId: String,
+            devicePub: String,
+            clientId: String = "ono9krqynydwx5",
+            appVersion: String = APP_VERSION,
+            platformCode: String = "IDE_PC",
+            postFn: (url: String, body: String, headers: Map<String, String>) -> com.example.checkin.network.HttpResult = { u, b, h ->
+                ApiClient.postRaw(u, b, "", h, connectTimeoutSec = 15, readTimeoutSec = 25)
+            },
+        ): TraeExchangeResult {
+            if (authCode.isBlank()) return TraeExchangeResult.Rejected(-1, "授权码 AuthCode 为空")
+            val appVer = appVersion.ifBlank { APP_VERSION }
+            return try {
+                val body = JSONObject().apply {
+                    put("ClientID", clientId)
+                    put("AuthCode", authCode)
+                    put("CodeVerifier", codeVerifier)
+                    put("DeviceInfo", TraeExchangeParser.buildDeviceInfo(deviceId, machineId, devicePub, appVer, platformCode))
+                    put("IDEVersion", appVer)
+                }.toString()
+                val headers = TraeExchangeParser.exchangeHeaders(deviceId, appVer, includeEmptyCloudideToken = true)
+                val resp = postFn(TraeExchangeParser.EXCHANGE_URL, body, headers)
+                TraeExchangeParser.parse(resp.code, resp.body)
+            } catch (e: java.net.SocketTimeoutException) {
+                TraeExchangeResult.Transient("授权码兑换超时，请稍后重试")
+            } catch (e: Exception) {
+                TraeExchangeResult.Transient("授权码兑换网络异常：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+
+        /**
          * 兼容旧签名（无设备私钥的老调用方）；新代码请用 [exchangeTokenDetailed]。
          */
         suspend fun exchangeToken(refreshToken: String): Pair<String, String>? {

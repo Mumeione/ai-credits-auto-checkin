@@ -26,6 +26,8 @@ import androidx.work.ListenableWorker
 import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkManager
 import com.example.checkin.data.AccountDisplay
+import com.example.checkin.data.AuthImportParser
+import com.example.checkin.ui.AccountAuthFlow
 import com.example.checkin.data.AccountIdentity
 import com.example.checkin.data.CleanupSummary
 import com.example.checkin.data.ImportOutcome
@@ -46,8 +48,13 @@ import com.example.checkin.worker.OpenCatchup
 import com.example.checkin.worker.OpenCatchupPolicy
 import com.example.checkin.worker.OverviewState
 import com.example.checkin.worker.TraeAuthService
-import com.example.checkin.worker.TraeWorker
 import com.example.checkin.worker.WbAuthService
+import com.example.checkin.worker.withAttempt
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.example.checkin.worker.TraeWorker
 import com.example.checkin.worker.WbCheckinGate
 import com.example.checkin.worker.WorkBuddyWorker
 import com.example.checkin.worker.cnToday
@@ -115,6 +122,24 @@ class MainActivity : ComponentActivity() {
     private var showTrae = true
     private var importing = false
     private var querying = false
+    private lateinit var browserAuthBtn: TextView
+    private lateinit var deviceTokenToggle: TextView
+    private var _authFlow: AccountAuthFlow? = null
+    private val singleRunning = mutableSetOf<String>()
+
+    private fun authFlow(): AccountAuthFlow = _authFlow ?: AccountAuthFlow(
+        this, TokenStore(applicationContext)
+    ) { msg, tone ->
+        runOnUiThread {
+            refreshAccountLists()
+            val t = when (tone) {
+                AccountAuthFlow.TONE_OK -> Tone.OK
+                AccountAuthFlow.TONE_ERR -> Tone.ERROR
+                else -> Tone.INFO
+            }
+            setStatus(msg, t, if (t == Tone.OK || t == Tone.INFO) 9000 else 0)
+        }
+    }.also { _authFlow = it }
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -479,11 +504,24 @@ class MainActivity : ComponentActivity() {
             includeFontPadding = false
         })
         addView(TextView(this@MainActivity).apply {
-            text = "粘贴电脑端提取的 checkin_auth.json 内容，同一账号会覆盖更新并保留原编号与昵称。"
+            text = "推荐直接用「浏览器独立授权」登录单个账号，每个号独立会话，不受电脑桌面端切换账号影响。"
             textSize = 12f
             setTextColor(UiKit.Sub)
             setLineSpacing(dpf(3f), 1f)
             setPadding(0, dp(5), 0, 0)
+        })
+        browserAuthBtn = UiKit.button(this@MainActivity, "浏览器授权添加 Trae 新账号", UiKit.Btn.PRIMARY) {
+            val isTrae = showTrae
+            if (importBox.visibility == View.VISIBLE) toggleImport()
+            if (isTrae) authFlow().startTrae(null) else authFlow().startWb(null)
+        }
+        addView(browserAuthBtn, lpMatch(BTN_H, topMarginDp = 12))
+
+        addView(TextView(this@MainActivity).apply {
+            text = "或粘贴电脑导出的 JSON（支持单账号或 \"accounts\" 批量格式，同账号自动覆盖）"
+            textSize = 11.5f
+            setTextColor(UiKit.Faint)
+            setPadding(0, dp(12), 0, 0)
         })
         tokenInput = EditText(this@MainActivity).apply {
             hint = "粘贴 checkin_auth.json 全部内容"
@@ -495,9 +533,38 @@ class MainActivity : ComponentActivity() {
             background = UiKit.shape(this@MainActivity, UiKit.FieldBg, 14, 1, UiKit.Line)
             setPadding(dp(12), dp(11), dp(12), dp(11))
         }
-        addView(tokenInput, lpMatch(112, topMarginDp = 12))
+        addView(tokenInput, lpMatch(112, topMarginDp = 8))
         confirmImportBtn = UiKit.button(this@MainActivity, "确认导入", UiKit.Btn.PRIMARY) { addAccounts() }
         addView(confirmImportBtn, lpMatch(BTN_H, topMarginDp = 12))
+
+        deviceTokenToggle = TextView(this@MainActivity).apply {
+            textSize = 11.5f
+            setTextColor(UiKit.Sub)
+            setPadding(0, dp(12), 0, 0)
+            setOnClickListener { toggleDeviceTokenSetting() }
+        }
+        addView(deviceTokenToggle)
+        updateDeviceTokenToggleText()
+    }
+
+    private fun updateDeviceTokenToggleText() {
+        if (!::deviceTokenToggle.isInitialized) return
+        deviceTokenToggle.text = "读取开关状态…"
+        Thread {
+            val on = runBlocking { TokenStore(applicationContext).getWbSendDeviceToken() }
+            runOnUiThread {
+                deviceTokenToggle.text = "请求附带留档 X-Device-Token（可能过期，默认关）：${if (on) "开（点击关闭）" else "关（点击开启）"}"
+            }
+        }.start()
+    }
+
+    private fun toggleDeviceTokenSetting() {
+        Thread {
+            val store = TokenStore(applicationContext)
+            val next = runBlocking { !store.getWbSendDeviceToken() }
+            runBlocking { store.setWbSendDeviceToken(next) }
+            runOnUiThread { updateDeviceTokenToggleText() }
+        }.start()
     }
 
     // ---------- 布局参数 ----------
@@ -589,43 +656,51 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun render(snapshot: Snapshot) {
-        // 概览：优先按账号当天已确认的签到结果展示，不再只依赖定时任务状态
         val todayStr = cnToday().toString()
         traeTile.count.text = snapshot.trae.size.toString()
         wbTile.count.text = snapshot.wb.size.toString()
-        renderOverview(traeTile.status, snapshot.traeToday, snapshot.traePhase)
-        renderOverview(wbTile.status, snapshot.wbToday, snapshot.wbPhase)
+        renderOverview(traeTile.status, snapshot.traeToday, snapshot.traePhase, snapshot.trae.count { it.needsReauthAttention() })
+        renderOverview(wbTile.status, snapshot.wbToday, snapshot.wbPhase, snapshot.wb.count { it.needsReauthAttention() })
 
-        // Trae 列表
         val traeCards = snapshot.trae.map { acc ->
+            val att = acc.needsReauthAttention()
             accountCard(
                 platformLetter = "T",
                 display = acc.display(),
-                result = acc.lastResult,
+                result = if (att) acc.authErrorMsg.ifBlank { acc.lastResult.ifBlank { "登录凭据需重新授权" } } else acc.lastResult,
                 checkedToday = if (acc.checkedInDate == todayStr) acc.checkedIn else null,
-                onDelete = { removeTrae(acc.id) },
+                dotOverride = if (acc.isAutoSkipped()) UiKit.Danger else if (att) UiKit.Warn else null,
+                onManage = { showTraeManage(acc) },
+                onDelete = { confirmRemoveTrae(acc) },
             )
         }
-        renderList(traeScroll, traeList, traeCards, "还没有 Trae 账号\n点下方「添加账号」导入凭据", traeListHint)
+        renderList(traeScroll, traeList, traeCards, "还没有 Trae 账号\n点下方「添加账号」导入或浏览器授权", traeListHint)
 
-        // WorkBuddy 列表
         val wbCards = snapshot.wb.map { acc ->
+            val att = acc.needsReauthAttention()
             accountCard(
                 platformLetter = "W",
                 display = acc.display(),
-                result = acc.lastResult,
+                result = if (att) acc.authErrorMsg.ifBlank { acc.lastResult.ifBlank { "登录凭据需重新授权" } } else acc.lastResult,
                 checkedToday = if (acc.checkedInDate == todayStr) acc.checkedIn else null,
-                onDelete = { removeWbuddy(acc.id) },
+                dotOverride = if (acc.isAutoSkipped()) UiKit.Danger else if (att) UiKit.Warn else null,
+                onManage = { showWbManage(acc) },
+                onDelete = { confirmRemoveWb(acc) },
             )
         }
-        renderList(wbScroll, wbList, wbCards, "还没有 WorkBuddy 账号\n点下方「添加账号」导入凭据", wbListHint)
+        renderList(wbScroll, wbList, wbCards, "还没有 WorkBuddy 账号\n点下方「添加账号」导入或浏览器授权", wbListHint)
 
         traeTab.text = if (snapshot.trae.isEmpty()) "Trae" else "Trae · ${snapshot.trae.size}"
         wbTab.text = if (snapshot.wb.isEmpty()) "WorkBuddy" else "WorkBuddy · ${snapshot.wb.size}"
         updateTabs()
     }
 
-    private fun renderOverview(view: TextView, summary: TodaySignSummary, phase: DailyPhase) {
+    private fun renderOverview(view: TextView, summary: TodaySignSummary, phase: DailyPhase, reauthCount: Int) {
+        if (reauthCount > 0) {
+            view.text = "${reauthCount} 个账号需重新授权"
+            view.setTextColor(UiKit.Danger)
+            return
+        }
         val state = OpenCatchupPolicy.overviewState(summary, phase)
         val (label, color) = when (state) {
             OverviewState.NO_ACCOUNTS -> "未导入账号" to UiKit.Faint
@@ -655,13 +730,16 @@ class MainActivity : ComponentActivity() {
             list.addView(emptyHint(emptyMessage))
         } else {
             cards.forEach { card ->
-                card.layoutParams = lpMatch(CARD_H, bottomMarginDp = CARD_GAP)
+                card.minimumHeight = dp(CARD_H)
+                card.layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(CARD_GAP) }
                 list.addView(card)
             }
         }
         val lp = scroll.layoutParams
         if (cards.size > MAX_VISIBLE_ACCOUNTS) {
-            lp.height = dp(CARD_H * MAX_VISIBLE_ACCOUNTS + CARD_GAP * (MAX_VISIBLE_ACCOUNTS - 1))
+            lp.height = dp(84 * MAX_VISIBLE_ACCOUNTS + CARD_GAP * (MAX_VISIBLE_ACCOUNTS - 1))
             scroll.layoutParams = lp
             hint.text = "列表最多展示 3 个 · 共 ${cards.size} 个，上下滑动查看更多"
             hint.visibility = View.VISIBLE
@@ -686,6 +764,8 @@ class MainActivity : ComponentActivity() {
         display: AccountDisplay,
         result: String,
         checkedToday: Boolean?,
+        dotOverride: Int? = null,
+        onManage: () -> Unit,
         onDelete: () -> Unit,
     ): View {
         val card = LinearLayout(this).apply {
@@ -693,6 +773,7 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             background = UiKit.shape(this@MainActivity, UiKit.PageBg, 15, 1, UiKit.Line)
             setPadding(dp(11), dp(9), dp(10), dp(9))
+            setOnClickListener { onManage() }
         }
         val avatar = TextView(this).apply {
             text = platformLetter
@@ -705,9 +786,7 @@ class MainActivity : ComponentActivity() {
         }
         card.addView(avatar, LinearLayout.LayoutParams(dp(36), dp(36)))
 
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -739,23 +818,22 @@ class MainActivity : ComponentActivity() {
 
         val resultRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.TOP
             setPadding(0, dp(4), 0, 0)
         }
-        // 有结构化确认状态时用真实状态色；旧记录/未确认时用中性蓝点，无结果灰点
-        val dotColor = when (checkedToday) {
+        val dotColor = dotOverride ?: when (checkedToday) {
             true -> UiKit.Ok
             false -> UiKit.Warn
             null -> if (result.isBlank()) UiKit.Faint else UiKit.Blue
         }
         resultRow.addView(View(this).apply {
             background = UiKit.shape(this@MainActivity, dotColor, 99)
-        }, LinearLayout.LayoutParams(dp(6), dp(6)))
+        }, LinearLayout.LayoutParams(dp(6), dp(6)).apply { topMargin = dp(5) })
         resultRow.addView(TextView(this).apply {
             text = result.ifBlank { "尚未签到" }
             textSize = 11.5f
-            setTextColor(if (result.isBlank()) UiKit.Faint else UiKit.Sub)
-            isSingleLine = true
+            setTextColor(if (dotOverride != null) dotColor else if (result.isBlank()) UiKit.Faint else UiKit.Sub)
+            maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             includeFontPadding = false
             setPadding(dp(5), 0, 0, 0)
@@ -765,9 +843,15 @@ class MainActivity : ComponentActivity() {
             body,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = dp(10)
-                marginEnd = dp(8)
+                marginEnd = dp(6)
             },
         )
+
+        val manageBtn = UiKit.button(
+            this, if (dotOverride != null) "重授" else "管理",
+            if (dotOverride != null) UiKit.Btn.DANGER else UiKit.Btn.SOFT, sizeSp = 11f,
+        ) { onManage() }
+        card.addView(manageBtn, LinearLayout.LayoutParams(dp(50), dp(40)).apply { marginEnd = dp(6) })
 
         val deleteBtn = TextView(this).apply {
             text = "删除"
@@ -779,7 +863,7 @@ class MainActivity : ComponentActivity() {
             setTextColor(UiKit.Danger)
             setOnClickListener { onDelete() }
         }
-        card.addView(deleteBtn, LinearLayout.LayoutParams(dp(52), dp(44)))
+        card.addView(deleteBtn, LinearLayout.LayoutParams(dp(46), dp(40)))
         return card
     }
 
@@ -788,6 +872,9 @@ class MainActivity : ComponentActivity() {
         styleTab(wbTab, !showTrae)
         traePanel.visibility = if (showTrae) View.VISIBLE else View.GONE
         wbPanel.visibility = if (!showTrae) View.VISIBLE else View.GONE
+        if (::browserAuthBtn.isInitialized) {
+            browserAuthBtn.text = if (showTrae) "浏览器授权添加 Trae 新账号" else "浏览器授权添加 WorkBuddy 新账号"
+        }
     }
 
     private fun styleTab(tab: TextView, active: Boolean) {
@@ -846,43 +933,32 @@ class MainActivity : ComponentActivity() {
         confirmImportBtn.alpha = 0.6f
         Thread {
             try {
-                val json = JSONObject(text)
+                val parsed = AuthImportParser.parse(text)
                 val store = TokenStore(applicationContext)
                 val results = mutableListOf<String>()
-                val errors = mutableListOf<String>()
+                val errors = parsed.errors.toMutableList()
                 runBlocking {
-                    if (json.has("trae_access")) {
+                    parsed.trae.forEach { t ->
                         try {
-                            val access = json.optString("trae_access")
-                            if (AccountIdentity.isLegacyInvalidToken(access)) {
-                                throw IllegalArgumentException("trae_access 无效（旧版加密格式或为空），请重跑 run.cmd 重新提取")
-                            }
                             val r = store.addTraeAccount(
-                                access = access,
-                                refresh = json.optString("trae_refresh"),
-                                device = json.optString("trae_device"),
-                                nickname = json.optString("trae_nickname"),
-                                phoneHint = json.optString("trae_phone_hint"),
-                                userId = json.optString("trae_user_id"),
+                                access = t.access, refresh = t.refresh, device = t.device,
+                                nickname = t.nickname, phoneHint = t.phoneHint, userId = t.userId,
+                                machineId = t.machineId, devicePub = t.devicePub, devicePriv = t.devicePriv,
+                                platformCode = t.platformCode, clientId = t.clientId, appVersion = t.appVersion,
+                                authSource = t.authSource,
                             )
                             results.add("${outcomeLabel(r.outcome)} Trae·${r.label}")
                         } catch (e: Exception) {
                             errors.add("Trae 导入失败：${e.message}")
                         }
                     }
-                    if (json.has("wb_token")) {
+                    parsed.wb.forEach { w ->
                         try {
-                            val token = json.optString("wb_token")
-                            if (AccountIdentity.isLegacyInvalidToken(token)) {
-                                throw IllegalArgumentException("wb_token 无效（旧版加密格式或为空），请重跑 run.cmd 重新提取")
-                            }
                             val r = store.addWbAccount(
-                                token = token,
-                                domain = json.optString("wb_domain"),
-                                refresh = json.optString("wb_refresh"),
-                                nickname = json.optString("wb_nickname"),
-                                phoneTail = json.optString("wb_phone_tail"),
-                                uid = json.optString("wb_uid"),
+                                token = w.token, domain = w.domain, refresh = w.refresh,
+                                nickname = w.nickname, phoneTail = w.phoneTail, uid = w.uid,
+                                enterpriseId = w.enterpriseId, deviceToken = w.deviceToken, deviceTokenAt = w.deviceTokenAt,
+                                authSource = w.authSource,
                             )
                             results.add("${outcomeLabel(r.outcome)} WorkBuddy·${r.label}")
                         } catch (e: Exception) {
@@ -895,17 +971,14 @@ class MainActivity : ComponentActivity() {
                     confirmImportBtn.isEnabled = true
                     confirmImportBtn.alpha = 1f
                     if (results.isEmpty()) {
-                        val msg = if (errors.isNotEmpty()) errors.joinToString("；")
-                        else "JSON 中没有 trae_access / wb_token 字段"
-                        setStatus(msg, Tone.ERROR)
+                        setStatus(errors.joinToString("；").ifBlank { "JSON 中没有可导入的 trae_access / wb_token" }, Tone.ERROR)
                     } else {
                         tokenInput.setText("")
                         if (importBox.visibility == View.VISIBLE) toggleImport()
-                        val summary = results.joinToString("、") +
-                            "（同一账号自动覆盖更新，编号不变）"
-                        val errSuffix = if (errors.isNotEmpty()) "；${errors.joinToString("；")}" else ""
-                        setStatus(summary + errSuffix, if (errors.isEmpty()) Tone.OK else Tone.ERROR,
-                            autoHideMs = if (errors.isEmpty()) 5000 else 0)
+                        val errSuffix = if (errors.isNotEmpty()) "；注意：" + errors.joinToString("；") else ""
+                        setStatus(results.joinToString("、") + "（同账号自动覆盖更新）" + errSuffix,
+                            if (errors.isEmpty()) Tone.OK else Tone.ERROR,
+                            autoHideMs = if (errors.isEmpty()) 6000 else 0)
                         refreshAccountLists()
                     }
                 }
@@ -1020,6 +1093,206 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }.start()
+    }
+
+    // ---------- 卡片管理：单账号签到 / 重授权 / 诊断 ----------
+
+    private fun showTraeManage(acc: TraeAccount) {
+        val actions = listOf(
+            Triple("单账号签到（立即执行并查看结果）", UiKit.Btn.PRIMARY) {
+                runSingleTrae(acc.id)
+            },
+            Triple("浏览器重新授权（获取独立登录凭据）", UiKit.Btn.SOFT) {
+                val keys = (acc.identityKeys + AccountIdentity.traeKeys(acc.access, acc.refresh)).distinct()
+                authFlow().startTrae(
+                    AccountAuthFlow.ReauthTarget(
+                        platform = "trae", accountId = acc.id, label = acc.display().fullLabel, identityKeys = keys,
+                        traeDevice = acc.device, traeMachineId = acc.machineId,
+                        traeDevicePub = acc.devicePub, traeDevicePriv = acc.devicePriv,
+                    )
+                )
+            },
+            Triple("查看状态与复制诊断摘要", UiKit.Btn.OUTLINE) {
+                val body = buildString {
+                    append("账号：${acc.display().fullLabel}\n")
+                    append("凭据来源：${acc.authSource}\n")
+                    append("授权状态：${acc.authState}（错误码 ${acc.authErrorCode}）\n")
+                    append("自动签到跳过：${if (acc.isAutoSkipped()) "是（死链隔离）" else "否"}\n")
+                    append("设备号：${acc.device.ifBlank { "-" }}\n")
+                    append("设备私钥已保存：${if (acc.devicePriv.isNotBlank()) "是" else "否（旧提取凭据，续期可能需重授补齐）"}\n")
+                    append("最近结果：${acc.lastResult.ifBlank { "-" }}")
+                }
+                showDiagDialog("Trae 账号诊断摘要", body)
+            },
+            Triple("删除账号（仅删本机凭据）", UiKit.Btn.DANGER) {
+                confirmRemoveTrae(acc)
+            },
+        )
+        showManageSheet(acc.display().fullLabel, actions)
+    }
+
+    private fun showWbManage(acc: WbAccount) {
+        val actions = listOf(
+            Triple("单账号签到（立即执行并查看结果）", UiKit.Btn.PRIMARY) {
+                runSingleWb(acc.id)
+            },
+            Triple("浏览器重新授权（获取独立登录凭据）", UiKit.Btn.SOFT) {
+                val keys = (acc.identityKeys + AccountIdentity.wbKeys(acc.token)).distinct()
+                authFlow().startWb(
+                    AccountAuthFlow.ReauthTarget(
+                        platform = "wb", accountId = acc.id, label = acc.display().fullLabel, identityKeys = keys,
+                    )
+                )
+            },
+            Triple("查看状态与复制诊断摘要", UiKit.Btn.OUTLINE) {
+                val body = buildString {
+                    append("账号：${acc.display().fullLabel}\n")
+                    append("凭据来源：${acc.authSource}\n")
+                    append("授权状态：${acc.authState}（错误码 ${acc.authErrorCode}）\n")
+                    append("自动签到跳过：${if (acc.isAutoSkipped()) "是（死链隔离）" else "否"}\n")
+                    append("最近结果：${acc.lastResult.ifBlank { "-" }}")
+                }
+                showDiagDialog("WorkBuddy 账号诊断摘要", body)
+            },
+            Triple("删除账号（仅删本机凭据）", UiKit.Btn.DANGER) {
+                confirmRemoveWb(acc)
+            },
+        )
+        showManageSheet(acc.display().fullLabel, actions)
+    }
+
+    private fun showManageSheet(title: String, items: List<Triple<String, UiKit.Btn, () -> Unit>>) {
+        val dlg = Dialog(this)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.shape(this@MainActivity, UiKit.PageBg, 22)
+            setPadding(dp(18), dp(16), dp(18), dp(14))
+        }
+        content.addView(TextView(this).apply {
+            text = title
+            textSize = 16f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(UiKit.Ink)
+            setPadding(0, 0, 0, dp(10))
+        })
+        items.forEach { (label, kind, action) ->
+            content.addView(UiKit.button(this, label, kind, sizeSp = 13f) {
+                dlg.dismiss()
+                action()
+            }, lpMatch(44, 6))
+        }
+        dlg.setContentView(content)
+        dlg.show()
+        dlg.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setDimAmount(0.42f)
+        }
+    }
+
+    private fun showDiagDialog(title: String, body: String) {
+        val lines = listOf(body)
+        showResultDialog(title, lines)
+    }
+
+    private fun runSingleTrae(id: String) {
+        if (!singleRunning.add("t$id")) {
+            setStatus("该账号正在签到中，请稍候…", Tone.INFO)
+            return
+        }
+        setStatus("正在对单个 Trae 账号执行签到…", Tone.INFO)
+        lifecycleScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                try {
+                    val store = TokenStore(applicationContext)
+                    val fresh = store.getTraeAccounts().firstOrNull { it.id == id }
+                        ?: return@withContext "该账号已被删除"
+                    val (latest, res) = TraeAuthService.signInOne(
+                        store, TraeAuthService(store), fresh, manual = true, attempt = 1,
+                    )
+                    store.patchTraeAccount(latest.id) { cur -> cur.withAttempt(res, cnToday().toString()) }
+                    "${latest.display().fullLabel}\n\n${res.message}"
+                } catch (e: Exception) {
+                    "签到异常：${e.message}"
+                }
+            }
+            singleRunning.remove("t$id")
+            refreshAccountLists()
+            setStatus("")
+            showResultDialog("Trae 单账号签到结果", listOf(text))
+        }
+    }
+
+    private fun runSingleWb(id: String) {
+        if (!singleRunning.add("w$id")) {
+            setStatus("该账号正在签到中，请稍候…", Tone.INFO)
+            return
+        }
+        setStatus("正在对单个 WorkBuddy 账号执行签到…", Tone.INFO)
+        lifecycleScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                try {
+                    val store = TokenStore(applicationContext)
+                    WbCheckinGate.mutex.withLock {
+                        val fresh = store.getWbAccounts().firstOrNull { it.id == id }
+                            ?: return@withLock "该账号已被删除"
+                        val (latest, res) = WbAuthService.signInOne(store, WbAuthService(store), fresh)
+                        store.patchWbAccount(latest.id) { cur -> cur.withAttempt(res, cnToday().toString()) }
+                        "${latest.display().fullLabel}\n\n${res.message}"
+                    }
+                } catch (e: Exception) {
+                    "签到异常：${e.message}"
+                }
+            }
+            singleRunning.remove("w$id")
+            refreshAccountLists()
+            setStatus("")
+            showResultDialog("WorkBuddy 单账号签到结果", listOf(text))
+        }
+    }
+
+    private fun confirmRemoveTrae(acc: TraeAccount) {
+        confirmRemoveCommon("Trae·${acc.display().fullLabel}") { removeTrae(acc.id) }
+    }
+
+    private fun confirmRemoveWb(acc: WbAccount) {
+        confirmRemoveCommon("WorkBuddy·${acc.display().fullLabel}") { removeWbuddy(acc.id) }
+    }
+
+    private fun confirmRemoveCommon(label: String, onConfirm: () -> Unit) {
+        val dlg = Dialog(this)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.shape(this@MainActivity, UiKit.PageBg, 22)
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+        }
+        card.addView(TextView(this).apply {
+            text = "移除账号"
+            textSize = 17f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(UiKit.Ink)
+        })
+        card.addView(TextView(this).apply {
+            text = "确定从 App 移除「$label」吗？\n\n只删除手机本地保存的凭据，不会注销云端会话，不影响电脑客户端或其它设备。"
+            textSize = 13f
+            setTextColor(UiKit.Sub)
+            setLineSpacing(dpf(3f), 1f)
+            setPadding(0, dp(10), 0, dp(6))
+        })
+        card.addView(UiKit.button(this, "确认移除（仅删本地）", UiKit.Btn.DANGER) {
+            dlg.dismiss()
+            onConfirm()
+        }, lpMatch(44, 10))
+        card.addView(UiKit.button(this, "取消", UiKit.Btn.OUTLINE) { dlg.dismiss() }, lpMatch(42, 8))
+        dlg.setContentView(card)
+        dlg.show()
+        dlg.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setDimAmount(0.45f)
+        }
     }
 
     private fun showResultDialog(title: String, lines: List<String>) {

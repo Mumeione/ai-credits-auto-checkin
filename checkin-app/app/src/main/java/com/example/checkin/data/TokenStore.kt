@@ -518,7 +518,7 @@ class TokenStore(private val context: Context) {
             id = UUID.randomUUID().toString(),
             name = name,
             token = token,
-            domain = domain,
+            domain = domain.ifBlank { "https://copilot.tencent.com" },
             refresh = refresh,
             nickname = finalNickname,
             phoneTail = finalTail,
