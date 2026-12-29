@@ -105,13 +105,13 @@ class WbAuthService(private val store: TokenStore) {
         var json = WorkBuddyApi.parseJson(resp.body)
         if (WorkBuddyApi.isAuthFailure(resp, json)) {
             val rr = renew(current.id, current.refresh)
-            if (rr !is WbRefreshResult.Success) {
-                val fail = rr ?: WbRefreshResult.Transient("并发续期未完成")
-                if (fail is WbRefreshResult.Transient) {
-                    return "WorkBuddy·${current.display().fullLabel}：查询失败（续期暂时未完成）${fail.msg.take(60)}"
+            // rr == null 表示排队期间别人已刷新并写回，直接重读库拿新 token 重试即可
+            if (rr != null && rr !is WbRefreshResult.Success) {
+                if (rr is WbRefreshResult.Transient) {
+                    return "WorkBuddy·${current.display().fullLabel}：查询失败（续期暂时未完成）${rr.msg.take(60)}"
                 }
                 val latest = store.getWbAccounts().firstOrNull { it.id == acc.id } ?: current
-                return "WorkBuddy·${latest.display().fullLabel}：" + WorkBuddyApi.renewFailureText(fail)
+                return "WorkBuddy·${latest.display().fullLabel}：" + WorkBuddyApi.renewFailureText(rr)
             }
             current = store.getWbAccounts().firstOrNull { it.id == current.id } ?: current
             resp = call(current)
@@ -224,11 +224,40 @@ class WbAuthService(private val store: TokenStore) {
                 var resp = doCall(pathStatus)
                 var statusJson = WorkBuddyApi.parseJson(resp.body)
                 var renewedOnce = false
+
+                suspend fun persistRevoked(msg: String) {
+                    store.patchWbAccount(current.id) { c ->
+                        c.copy(
+                            authState = AuthStatus.REVOKED,
+                            authErrorCode = 12153,
+                            authErrorMsg = msg,
+                            lastAuthChangeAt = System.currentTimeMillis(),
+                        )
+                    }
+                }
+
+                suspend fun finishClaimAuthFailure(json: org.json.JSONObject, confirmedNotSigned: Boolean): Attempt {
+                    val dead = jsonHas12153(json)
+                    val msg = if (dead) {
+                        WorkBuddyApi.revokedMessageFor(WbRevokeReason.OTHER, 12153, json.optString("msg"))
+                    } else "刷新后仍鉴权失败，请点击该账号「重新授权」。"
+                    if (dead) persistRevoked(msg)
+                    return Attempt(
+                        CheckinOutcome.FATAL,
+                        if (dead) "WorkBuddy 需重新授权" else "WorkBuddy 签到失败",
+                        msg,
+                        checkedInToday = if (confirmedNotSigned) false else null,
+                        authIsolated = dead,
+                    )
+                }
+
                 if (WorkBuddyApi.isAuthFailure(resp, statusJson)) {
                     val rr = doRenew()
+                    // rr == null 表示别人已刷新写回，重读库拿新 token 重试
                     if (rr != null && rr !is WbRefreshResult.Success) {
                         return authService.attemptForRenewFailure(current, rr)
                     }
+                    renewedOnce = true
                     current = store.getWbAccounts().firstOrNull { it.id == current.id } ?: current
                     resp = doCall(pathStatus)
                     statusJson = WorkBuddyApi.parseJson(resp.body)
@@ -241,7 +270,7 @@ class WbAuthService(private val store: TokenStore) {
                 val statusCode = statusBody.optInt("code")
                 if ((statusCode == 0 || statusCode == 200) && data != null) {
                     if (data.optBoolean("today_checked_in")) {
-                        val credit = data.optInt("today_credit", data.optInt("daily_credit", 0))
+                        val credit = data.intOrNull("today_credit") ?: data.intOrNull("daily_credit") ?: 0
                         val period = data.intOrNull("total_credits")
                         val suffix = creditSuffixAndRemember(current, credit.takeIf { it > 0 }, period)
                         return current to Attempt(
@@ -253,11 +282,19 @@ class WbAuthService(private val store: TokenStore) {
                     val suffix = creditSuffixAndRemember(current, null)
                     return current to Attempt(CheckinOutcome.OK, "WorkBuddy 今日已签到", creditText(0) + suffix, checkedInToday = true)
                 } else if (WorkBuddyApi.isAuthFailure(resp, statusBody)) {
+                    val dead = jsonHas12153(statusBody)
+                    val msg = if (dead) {
+                        WorkBuddyApi.revokedMessageFor(WbRevokeReason.OTHER, 12153, statusBody.optString("msg"))
+                    } else if (renewedOnce) {
+                        "刷新后仍鉴权失败，请点击该账号「重新授权」。"
+                    } else {
+                        "鉴权失败，请检查该账号凭据。"
+                    }
+                    if (dead) persistRevoked(msg)
                     return current to Attempt(
-                        CheckinOutcome.FATAL, "WorkBuddy 需重新授权",
-                        if (renewedOnce) "刷新后仍鉴权失败，请点击该账号「重新授权」。" else "鉴权失败，请检查该账号凭据。",
+                        CheckinOutcome.FATAL, "WorkBuddy 需重新授权", msg,
                         checkedInToday = if (statusConfirmedNotSigned) false else null,
-                        authIsolated = renewedOnce,
+                        authIsolated = dead,
                     )
                 }
 
@@ -268,18 +305,12 @@ class WbAuthService(private val store: TokenStore) {
                 )
                 if (WorkBuddyApi.isAuthFailure(claimResp, claimJson)) {
                     if (renewedOnce) {
-                        val alreadyDead = jsonHas12153(claimJson)
-                        return current to Attempt(
-                            CheckinOutcome.FATAL, if (alreadyDead) "WorkBuddy 需重新授权" else "WorkBuddy 签到失败",
-                            if (alreadyDead) WorkBuddyApi.revokedMessageFor(WbRevokeReason.OTHER, 12153, claimJson.optString("msg")) else "刷新后仍鉴权失败，请点击「重新授权」。",
-                            checkedInToday = if (statusConfirmedNotSigned) false else null,
-                            authIsolated = alreadyDead,
-                        )
+                        return current to finishClaimAuthFailure(claimJson, statusConfirmedNotSigned)
                     }
                     val rr = doRenew()
-                    if (rr !is WbRefreshResult.Success) {
-                        val fail = rr ?: WbRefreshResult.Transient("并发续期未完成")
-                        val pair = authService.attemptForRenewFailure(current, fail)
+                    // rr == null 表示别人已刷新写回，重读库拿新 token 重试即可，不能当续期失败
+                    if (rr != null && rr !is WbRefreshResult.Success) {
+                        val pair = authService.attemptForRenewFailure(current, rr)
                         return pair.first to pair.second.copy(
                             checkedInToday = if (statusConfirmedNotSigned) false else null,
                         )
@@ -290,6 +321,9 @@ class WbAuthService(private val store: TokenStore) {
                         CheckinOutcome.RETRYABLE, "WorkBuddy 签到失败", "领取接口响应不是合法 JSON",
                         checkedInToday = if (statusConfirmedNotSigned) false else null,
                     )
+                    if (WorkBuddyApi.isAuthFailure(claimResp, claimJson)) {
+                        return current to finishClaimAuthFailure(claimJson, statusConfirmedNotSigned)
+                    }
                 }
 
                 val claimCode = claimJson.optInt("code")
@@ -312,10 +346,12 @@ class WbAuthService(private val store: TokenStore) {
                         val msg = messageOf(claimJson).ifBlank { "code=$claimCode" }
                         val authFail = WorkBuddyApi.isAuthFailure(claimResp, claimJson)
                         val r12153 = jsonHas12153(claimJson)
+                        val finalMsg = if (r12153) WorkBuddyApi.revokedMessageFor(WbRevokeReason.OTHER, 12153, msg) else msg
+                        if (r12153) persistRevoked(finalMsg)
                         current to Attempt(
                             if (authFail) CheckinOutcome.FATAL else CheckinOutcome.RETRYABLE,
                             if (r12153) "WorkBuddy 需重新授权" else "WorkBuddy 签到失败",
-                            if (r12153) WorkBuddyApi.revokedMessageFor(WbRevokeReason.OTHER, 12153, msg) else msg,
+                            finalMsg,
                             checkedInToday = if (statusConfirmedNotSigned) false else null,
                             authIsolated = r12153,
                         )

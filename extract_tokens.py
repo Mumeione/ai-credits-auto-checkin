@@ -657,10 +657,13 @@ def upsert_store_account(store_path: str, section: str, uid: str, entry: dict,
         for rk in remove_keys:
             if rk and rk != uid:
                 cur[section].pop(rk, None)
-        for k in [k for k, v in list(cur[section].items())
-                  if k != uid and isinstance(v, dict) and entry.get("token")
-                  and v.get("token") == entry.get("token")]:
-            cur[section].pop(k, None)
+        # 同凭据去重：WB 条目用 token 字段、Trae 条目用 access 字段，两个都要比对
+        token_field = "token" if entry.get("token") else ("access" if entry.get("access") else "")
+        if token_field:
+            for k in [k for k, v in list(cur[section].items())
+                      if k != uid and isinstance(v, dict)
+                      and v.get(token_field) == entry.get(token_field)]:
+                cur[section].pop(k, None)
         save_auth_store(cur, store_path)
     if sync_dict is not None:
         sync_dict.clear()
@@ -1040,12 +1043,12 @@ def find_trae_product() -> dict:
                 ).get("stable") or TRAE_DEFAULT_CLIENT_ID
                 return {
                     "app_version": str(pj.get("appVersion") or "3.4.45"),
-                    "plugin_version": str(pj.get("tronBuildVersion") or "2.3.83560"),
+                    "plugin_version": str(pj.get("tronBuildVersion") or "2.3.125734"),
                     "client_id": client_id,
                 }
             except Exception:
                 pass
-    return {"app_version": "3.4.45", "plugin_version": "2.3.83560", "client_id": TRAE_DEFAULT_CLIENT_ID}
+    return {"app_version": "3.4.45", "plugin_version": "2.3.125734", "client_id": TRAE_DEFAULT_CLIENT_ID}
 
 
 def trae_pkce_pair() -> tuple:
@@ -1436,13 +1439,50 @@ def stop_trae_callback_server(srv, thread=None):
         pass
 
 
-def _stdin_reader(q: queue.Queue):
+_PASTE_STDIN_BUF = []
+
+
+def _poll_stdin_line() -> str:
+    """非阻塞读取一行粘贴输入。
+
+    不启后台读 stdin 线程：常驻菜单里用浏览器回调完成一次 Trae 授权后，残留的读线程
+    会继续抢走用户下一次菜单输入，表现为「菜单卡住」。
+    """
+    if os.name == "nt":
+        try:
+            import msvcrt
+        except Exception:
+            return ""
+        while msvcrt.kbhit():
+            ch = msvcrt.getwch()
+            if ch in ("\r", "\n"):
+                line = "".join(_PASTE_STDIN_BUF).strip()
+                _PASTE_STDIN_BUF.clear()
+                if line:
+                    return line
+                continue
+            if ch == "\b":
+                if _PASTE_STDIN_BUF:
+                    _PASTE_STDIN_BUF.pop()
+                continue
+            if ch in ("\x00", "\xe0"):
+                if msvcrt.kbhit():
+                    msvcrt.getwch()
+                continue
+            if ch == "\x03":
+                raise KeyboardInterrupt
+            _PASTE_STDIN_BUF.append(ch)
+        return ""
     try:
-        line = sys.stdin.readline()
-        if line and line.strip():
-            q.put(("paste", line.strip()))
+        import select
+        if not sys.stdin or not sys.stdin.isatty():
+            return ""
+        ready, _, _ = select.select([sys.stdin], [], [], 0)
+        if ready:
+            return sys.stdin.readline().strip()
     except Exception:
         pass
+    return ""
 
 
 def _exp_iso(access: str, fallback: str = "") -> str:
@@ -1506,7 +1546,6 @@ def trae_browser_authorize(args, store: dict, store_path: str) -> dict:
 
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
-    threading.Thread(target=_stdin_reader, args=(result_q,), daemon=True).start()
 
     try:
         print(f"[2/4] 等待浏览器授权回调（http://127.0.0.1:{port}/authorize，超时 {args.timeout} 秒）")
@@ -1533,8 +1572,12 @@ def trae_browser_authorize(args, store: dict, store_path: str) -> dict:
         item = None
         deadline = time.monotonic() + max(60, args.timeout)
         while time.monotonic() < deadline:
+            pasted = _poll_stdin_line()
+            if pasted:
+                item = ("paste", pasted)
+                break
             try:
-                item = result_q.get(timeout=min(1.0, max(0.05, deadline - time.monotonic())))
+                item = result_q.get(timeout=min(0.15, max(0.05, deadline - time.monotonic())))
                 break
             except queue.Empty:
                 continue
@@ -1670,6 +1713,7 @@ def parse_args(argv=None):
         ),
     )
     p.add_argument("--auth", choices=["wb", "workbuddy", "trae"], help="进入单账号浏览器授权模式（不走桌面登录态）")
+    p.add_argument("--site", choices=["cn"], default="cn", help="WorkBuddy 站点（当前仅支持 cn）")
     p.add_argument("--loop", action="store_true", help="浏览器授权模式下，授权完一个后询问是否继续授权下一个")
     p.add_argument("--interactive", action="store_true", help="进入常驻循环菜单（双击 run.cmd 默认进入，可随时切换平台或导出）")
     p.add_argument("--no-open", action="store_true", help="不自动打开浏览器，只打印授权链接")

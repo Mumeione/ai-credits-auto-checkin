@@ -28,7 +28,6 @@ sealed class UpdateCheckResult {
  * - 接口失败、限流、非版本 tag 一律返回 [UpdateCheckResult.Failed]，绝不把未知当「有新版本」。
  */
 object UpdateChecker {
-    const val REPO_SLUG = "Mumeione/ai-credits-auto-checkin"
     const val LATEST_RELEASE_API =
         "https://api.github.com/repos/Mumeione/ai-credits-auto-checkin/releases/latest"
     const val RELEASES_PAGE =

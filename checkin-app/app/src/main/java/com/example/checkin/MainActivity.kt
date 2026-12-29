@@ -52,6 +52,7 @@ import com.example.checkin.data.TokenStore
 import com.example.checkin.data.AppUpdate
 import com.example.checkin.data.TraeAccount
 import com.example.checkin.data.UpdateCheckResult
+import com.example.checkin.notify.Notifier
 import com.example.checkin.data.UpdateChecker
 import com.example.checkin.data.WbAccount
 import com.example.checkin.data.hasUsableTrae
@@ -503,7 +504,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         val dot = View(this)
-        dot.background = UiKit.shape(this, Color.parseColor("#B6C0D2"), 99)
+        dot.background = UiKit.shape(this, UiKit.DotIdle, 99)
         container.addView(dot, LinearLayout.LayoutParams(dp(7), dp(7)))
         val label = TextView(this).apply {
             text = if (isTrae) "Trae" else "WorkBuddy"
@@ -628,7 +629,7 @@ class MainActivity : ComponentActivity() {
         reauth > 0 -> UiKit.Danger
         total > 0 && signed == total -> UiKit.Ok
         signed > 0 -> UiKit.DotWarn
-        else -> Color.parseColor("#B6C0D2")
+        else -> UiKit.DotIdle
     }
 
     private fun styleTab(tab: TabViews, active: Boolean) {
@@ -766,7 +767,7 @@ class MainActivity : ComponentActivity() {
             val alert = state == OverviewState.FAILED || state == OverviewState.INCOMPLETE ||
                 state == OverviewState.UNSIGNED || state == OverviewState.RETRYING
             val chip = if (alert) {
-                heroChip(phaseText, Color.parseColor("#FFF1D6"), Color.parseColor("#8A4B00"))
+                heroChip(phaseText, UiKit.WarnChipBg, UiKit.WarnChipInk)
             } else {
                 heroChip(phaseText, Color.argb(38, 255, 255, 255), Color.argb(222, 255, 255, 255))
             }
@@ -885,12 +886,11 @@ class MainActivity : ComponentActivity() {
     private fun wbAccountCard(acc: WbAccount, todayStr: String): View {
         val reauth = acc.needsReauthAttention()
         val checkedToday = if (acc.checkedInDate == todayStr) acc.checkedIn else null
+        // 卡片不再重复「今日已签到/未签到」：已签只看 ✓ 角标，未签由「未签」标签表达
         val sub = when {
             reauth -> acc.authErrorMsg.ifBlank { "登录凭据需重新授权" }
             acc.periodCredits != null -> "本期累计 ${CreditSummary.formatNumber(acc.periodCredits.toDouble())} 积分"
-            checkedToday == false -> "今日还未签到"
-            checkedToday == true -> "今日已签到"
-            else -> "待刷新签到状态"
+            else -> "尚未查询本期积分"
         }
         return accountCard(
             isTrae = false,
@@ -899,7 +899,6 @@ class MainActivity : ComponentActivity() {
             reauth = reauth,
             tagText = if (!reauth && checkedToday == false) "未签" else null,
             sub = sub,
-            subRed = false,
             valueText = acc.balance?.let { CreditSummary.formatNumber(it) } ?: "—",
             valueLabel = "剩余积分",
             onManage = { showWbManageSheet(acc) },
@@ -913,9 +912,8 @@ class MainActivity : ComponentActivity() {
         val credit = if (acc.creditDate == todayStr) acc.todayCredit else null
         val sub = when {
             reauth -> acc.authErrorMsg.ifBlank { "登录凭据需重新授权" }
-            checkedToday == true -> if (credit != null && credit > 0) "今日到账 +$credit 积分" else "今日已签到"
-            checkedToday == false -> "今日还未签到"
-            else -> "待刷新签到状态"
+            checkedToday == true && credit != null && credit > 0 -> "今日到账 +$credit 积分"
+            else -> ""
         }
         val quota = if (acc.quotaUsed != null && acc.quotaTotal != null) {
             "${CreditSummary.formatNumber(acc.quotaUsed)} / ${CreditSummary.formatNumber(acc.quotaTotal)}"
@@ -927,7 +925,6 @@ class MainActivity : ComponentActivity() {
             reauth = reauth,
             tagText = if (!reauth && checkedToday == false) "未签" else null,
             sub = sub,
-            subRed = false,
             valueText = quota,
             valueLabel = "已用额度",
             onManage = { showTraeManageSheet(acc) },
@@ -942,7 +939,6 @@ class MainActivity : ComponentActivity() {
         reauth: Boolean,
         tagText: String?,
         sub: String,
-        subRed: Boolean,
         valueText: String,
         valueLabel: String,
         onManage: () -> Unit,
@@ -972,7 +968,7 @@ class MainActivity : ComponentActivity() {
             includeFontPadding = false
             if (reauth) {
                 setTextColor(UiKit.DangerInk)
-                background = UiKit.shape(this@MainActivity, Color.parseColor("#FEE7E5"), 13)
+                background = UiKit.shape(this@MainActivity, UiKit.DangerAvatarBg, 13)
             } else {
                 setTextColor(accent.deep)
                 background = UiKit.shape(this@MainActivity, accent.soft, 13)
@@ -983,7 +979,7 @@ class MainActivity : ComponentActivity() {
             reauth -> UiKit.Danger
             signedToday == true -> UiKit.Ok
             signedToday == false -> UiKit.DotWarn
-            else -> Color.parseColor("#C3CCDC")
+            else -> UiKit.BadgeUnknown
         }
         val badge = FrameLayout(this).apply {
             background = UiKit.shape(this@MainActivity, badgeColor, 99, 2, Color.WHITE)
@@ -1036,7 +1032,7 @@ class MainActivity : ComponentActivity() {
                 setTextColor(if (reauth) UiKit.DangerInk else accent.deep)
                 background = UiKit.shape(
                     this@MainActivity,
-                    if (reauth) Color.parseColor("#FDECEA") else accent.soft, 99
+                    if (reauth) UiKit.DangerHintBg else accent.soft, 99
                 )
                 setPadding(dp(7), dp(2), dp(7), dp(2))
                 includeFontPadding = false
@@ -1056,7 +1052,7 @@ class MainActivity : ComponentActivity() {
                 setTextColor(if (reauth) UiKit.DangerInk else UiKit.WarnInk)
                 background = UiKit.shape(
                     this@MainActivity,
-                    if (reauth) Color.parseColor("#FEE2E2") else UiKit.WarnSoft, 99
+                    if (reauth) UiKit.DangerTagBg else UiKit.WarnSoft, 99
                 )
                 setPadding(dp(7), dp(2), dp(7), dp(2))
             }, LinearLayout.LayoutParams(
@@ -1064,15 +1060,17 @@ class MainActivity : ComponentActivity() {
             ).apply { marginStart = dp(5) })
         }
         body.addView(titleRow)
-        body.addView(TextView(this).apply {
-            text = sub
-            textSize = 11.5f
-            setTextColor(if (reauth || subRed) UiKit.DangerInk else UiKit.Sub)
-            isSingleLine = true
-            ellipsize = TextUtils.TruncateAt.END
-            includeFontPadding = false
-            setPadding(0, dp(3), 0, 0)
-        })
+        if (sub.isNotBlank()) {
+            body.addView(TextView(this).apply {
+                text = sub
+                textSize = 11.5f
+                setTextColor(if (reauth) UiKit.DangerInk else UiKit.Sub)
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                includeFontPadding = false
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
         card.addView(body, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = dp(11)
             marginEnd = dp(4)
@@ -1131,7 +1129,7 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(20), dp(8), dp(20), dp(28))
         }
         col.addView(View(this).apply {
-            background = UiKit.shape(this@MainActivity, Color.parseColor("#D8DFEA"), 99)
+            background = UiKit.shape(this@MainActivity, UiKit.HandleBg, 99)
         }, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             topMargin = dp(4)
@@ -1363,7 +1361,7 @@ class MainActivity : ComponentActivity() {
                 thumbTintList = ColorStateList.valueOf(Color.WHITE)
                 trackTintList = ColorStateList(
                     arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                    intArrayOf(UiKit.Wb, Color.parseColor("#D9E0EC")),
+                    intArrayOf(UiKit.Wb, UiKit.SwitchTrackOff),
                 )
             }
             switchRow.addView(sw, LinearLayout.LayoutParams(
@@ -1489,7 +1487,7 @@ class MainActivity : ComponentActivity() {
                 setTextColor(if (reauth) UiKit.DangerInk else accent.deep)
                 background = UiKit.shape(
                     this@MainActivity,
-                    if (reauth) Color.parseColor("#FEE7E5") else accent.soft, 14
+                    if (reauth) UiKit.DangerAvatarBg else accent.soft, 14
                 )
             }, LinearLayout.LayoutParams(dp(44), dp(44)))
             val headText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1515,7 +1513,7 @@ class MainActivity : ComponentActivity() {
                     setTextColor(if (reauth) UiKit.DangerInk else accent.deep)
                     background = UiKit.shape(
                         this@MainActivity,
-                        if (reauth) Color.parseColor("#FDECEA") else accent.soft, 99
+                        if (reauth) UiKit.DangerHintBg else accent.soft, 99
                     )
                     setPadding(dp(7), dp(2), dp(7), dp(2))
                 }, LinearLayout.LayoutParams(
@@ -1580,8 +1578,8 @@ class MainActivity : ComponentActivity() {
                 subtitle = "只删本机凭据，不注销云端会话",
                 iconTint = UiKit.Danger, titleColor = UiKit.Danger,
                 fill = Color.TRANSPARENT,
-                iconBg = UiKit.DangerSoft, iconStroke = Color.parseColor("#F8E0DC"),
-                subtitleColor = Color.parseColor("#A15A55"),
+                iconBg = UiKit.DangerSoft, iconStroke = UiKit.DangerIconStroke,
+                subtitleColor = UiKit.DangerSubInk,
                 onClick = { dlg.dismiss(); onDelete() },
             ), bottomMarginDp = 0)
         }
@@ -1897,6 +1895,7 @@ class MainActivity : ComponentActivity() {
                         store, TraeAuthService(store), fresh, manual = true, attempt = 1,
                     )
                     store.patchTraeAccount(latest.id) { cur -> cur.withAttempt(res, cnToday().toString()) }
+                    Notifier.notify(applicationContext, "${res.title} · ${latest.display().fullLabel}", res.message)
                     val success = res.outcome == CheckinOutcome.OK
                     success to if (success) "${latest.display().fullLabel} 签到完成：${res.message}"
                     else "${latest.display().fullLabel} 签到未完成：${res.message}"
@@ -1924,6 +1923,7 @@ class MainActivity : ComponentActivity() {
                             ?: return@withLock false to "该账号已被删除"
                         val (latest, res) = WbAuthService.signInOne(store, WbAuthService(store), fresh)
                         store.patchWbAccount(latest.id) { cur -> cur.withAttempt(res, cnToday().toString()) }
+                        Notifier.notify(applicationContext, "${res.title} · ${latest.display().fullLabel}", res.message)
                         val success = res.outcome == CheckinOutcome.OK
                         success to if (success) "${latest.display().fullLabel} 签到完成：${res.message}"
                         else "${latest.display().fullLabel} 签到未完成：${res.message}"
@@ -1941,10 +1941,10 @@ class MainActivity : ComponentActivity() {
     // ---------- 结果 / 诊断弹窗 ----------
 
     private fun showDiagDialog(title: String, body: String) {
-        showResultDialog(title, listOf(body))
+        showResultDialog(title, listOf(body), copyable = true)
     }
 
-    private fun showResultDialog(title: String, lines: List<String>) {
+    private fun showResultDialog(title: String, lines: List<String>, copyable: Boolean = false) {
         val metrics = resources.displayMetrics
         val cardWidth = (metrics.widthPixels * 0.88f).toInt()
         val cardPaddingH = dp(20)
@@ -1985,8 +1985,21 @@ class MainActivity : ComponentActivity() {
         }
         card.addView(scroll)
 
-        val closeBtn = UiKit.button(this, "关闭", UiKit.Btn.SOFT) { dlg.dismiss() }
-        card.addView(closeBtn, lpMatch(44, topMarginDp = 16))
+        val bodyText = lines.joinToString("\n\n").ifBlank { "（无结果）" }
+        if (copyable) {
+            val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val copyBtn = UiKit.button(this, "复制诊断摘要", UiKit.Btn.SOFT) {
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("诊断摘要", bodyText))
+                toast("诊断摘要已复制（不含凭据原文）")
+            }
+            actionRow.addView(copyBtn, lpWeighted(44, 1f, endMarginDp = 8))
+            actionRow.addView(UiKit.button(this, "关闭", UiKit.Btn.OUTLINE) { dlg.dismiss() }, lpWeighted(44, 1f))
+            card.addView(actionRow, lpWrap(topMarginDp = 16))
+        } else {
+            val closeBtn = UiKit.button(this, "关闭", UiKit.Btn.SOFT) { dlg.dismiss() }
+            card.addView(closeBtn, lpMatch(44, topMarginDp = 16))
+        }
 
         dlg.setContentView(card)
         dlg.setCanceledOnTouchOutside(true)
@@ -2201,7 +2214,7 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER
             includeFontPadding = false
             setTextColor(UiKit.Sub)
-            background = UiKit.ripple(this@MainActivity, Color.parseColor("#F3F5F9"), 99, rippleColor = 0x14000000)
+            background = UiKit.ripple(this@MainActivity, UiKit.CloseBg, 99, rippleColor = 0x14000000)
             contentDescription = "以后再说"
             setOnClickListener { dismissUpdate() }
         }

@@ -56,6 +56,13 @@ object WorkBuddyApi {
     private const val REVOKED_CODE = 12153
     private val AUTH_CODES = setOf(401, 403)
 
+    /**
+     * 鉴权失败判定：HTTP 状态码、业务码（含 12153 吊销）或文案（token / 登录 / 未授权 / session revoked）任一命中。
+     *
+     * @param json 响应体解析结果，解析失败（非 JSON）时传 null。
+     *   **调用方必须传入 [parseJson] 的结果**，不要图省事传 null——传 null 时只剩 HTTP 码一条路径，
+     *   「HTTP 200 + 业务码 401 / 12153」这类响应会漏判，随后还会带着失效 Token 发写请求。
+     */
     fun isAuthFailure(resp: HttpResult, json: JSONObject?): Boolean {
         if (resp.code in AUTH_CODES) return true
         if (json == null) return false
@@ -226,7 +233,11 @@ object WorkBuddyApi {
         return exp * 1000L - System.currentTimeMillis() < days * 86_400_000L
     }
 
-    /** 统一的响应体解析入口：空 body / 非 JSON 一律返回 null。 */
+    /**
+     * 统一的响应体解析入口：空 body / 非 JSON 一律返回 null。
+     * 禁止调用方用 `JSONObject(body.ifBlank { "{}" })` 之类的兜底——那会把网关错误页 / 空响应
+     * 伪装成空对象，让业务码判定漂移成 `code=0`。
+     */
     fun parseJson(body: String): JSONObject? = try {
         if (body.isBlank()) null else JSONObject(body)
     } catch (e: Exception) {

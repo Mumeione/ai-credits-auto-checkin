@@ -45,7 +45,8 @@ import kotlinx.coroutines.withContext
  * 关键规则：
  * - 新增账号（target=null）与指定卡片重授（target!=null）区分清楚；
  * - 重授结果 uid 与原卡身份键不匹配时，弹窗让用户选「作为新账号添加」或「取消」，绝不悄悄把 A 卡换成 B；
- * - 所有新凭据在【入库前】都不写 TokenStore（用户取消时原卡凭据零影响）；用户确认后通过 add*Account 原子覆盖；
+ * - 新账号 / 重授同一账号时，拿到 token 先落盘再轮询账号资料（避免等资料期间杀 App 丢 RT 链）；
+ *   重授登录成别的号、或要覆盖已存在账号时仍等用户确认后再写（取消时原卡凭据零影响）；
  * - 轮询协程用 lifecycleScope.launch（生命周期绑 DESTROYED），用户切到浏览器授权时 App 在后台继续轮询。
  */
 class AccountAuthFlow(
@@ -247,6 +248,36 @@ class AccountAuthFlow(
         wbCompleting = true
         wbJob?.cancel()
         wbProgressStatus?.text = "已拿到独立 Token，正在读取账号昵称与资料…"
+        // 先落盘再拉资料：login/account 轮询最多要等 ~24s，期间杀 App 不能把刚签发的 RT 链丢掉。
+        // 只在「新账号」或「重授且 uid 匹配原卡」时提前写；登录成别的号时等用户选择，绝不冲掉原卡。
+        val earlyUid = Jwt.wbSub(ready.access).orEmpty()
+        val earlyKeys = AccountIdentity.wbKeys(ready.access, earlyUid)
+        val earlyProfile = WbOAuthClient.profileFromJwt(ready.access)
+        if (target == null || AccountIdentity.matches(target.identityKeys, earlyKeys)) {
+            withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val hasExisting = target == null && store.getWbAccounts().any {
+                        AccountIdentity.matches(it.identityKeys + AccountIdentity.wbKeys(it.token), earlyKeys)
+                    }
+                    if (!hasExisting) {
+                        store.addWbAccount(
+                            token = ready.access,
+                            domain = ready.domain,
+                            refresh = ready.refresh,
+                            nickname = earlyProfile.nickname,
+                            phoneTail = earlyProfile.phoneTail,
+                            uid = earlyUid,
+                            deviceToken = ready.session.deviceToken,
+                            deviceTokenAt = ready.session.deviceTokenAt,
+                            authSource = "browser_oauth",
+                            targetId = target?.accountId,
+                        )
+                    }
+                } catch (_: Exception) {
+                    // 提前落盘失败不阻断主流程：用户确认后 action 里还会再写一次
+                }
+            }
+        }
         val info = withContext(kotlinx.coroutines.Dispatchers.IO) {
             var found: WbAccountInfo? = null
             repeat(20) {

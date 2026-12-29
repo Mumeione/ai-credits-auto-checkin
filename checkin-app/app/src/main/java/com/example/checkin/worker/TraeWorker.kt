@@ -68,7 +68,8 @@ class TraeWorker(context: Context, params: WorkerParameters) :
             when {
                 res.outcome == CheckinOutcome.OK ->
                     Notifier.notify(applicationContext, "${res.title} · ${acc.display().fullLabel}", res.message)
-                res.outcome != CheckinOutcome.OK && (interactive || finalAttempt) ->
+                // 新进入失效隔离的账号（已落库 REVOKED）当轮就通知一次，后续轮次会被跳过不重复提醒
+                res.outcome != CheckinOutcome.OK && (interactive || finalAttempt || res.authIsolated) ->
                     Notifier.notify(applicationContext, "${res.title} · ${acc.display().fullLabel}", res.message)
             }
         }

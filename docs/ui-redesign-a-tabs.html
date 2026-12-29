@@ -487,7 +487,7 @@
       '<div class="avatar">T<span class="badge ' + (a.signed ? 'ok' : 'warn') + '">' + (a.signed ? ICON.check : '') + '</span></div>' +
       '<div class="acc-main">' +
         '<div class="acc-name"><span class="nm">' + a.name + '</span><span class="hint">' + a.hint + '</span>' + (a.signed ? '' : '<span class="tag amber">未签</span>') + '</div>' +
-        '<div class="sub">' + (a.signed ? '今日到账 +' + a.today + ' 积分' : '今日还未签到') + '</div>' +
+        (a.signed && a.today > 0 ? '<div class="sub">今日到账 +' + a.today + ' 积分</div>' : '') +
       '</div>' +
       '<div class="side"><div class="val">' + a.used + ' <small>/ ' + a.total + '</small></div><div class="lbl">已用额度</div></div>' +
     '</div>';

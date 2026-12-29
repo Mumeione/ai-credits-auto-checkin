@@ -12,7 +12,9 @@ import com.example.checkin.data.TraeAccount
 class TraeAuthService(private val store: TokenStore) {
 
     suspend fun renew(accountId: String, triggerRt: String): TraeExchangeResult? {
-        if (triggerRt.isBlank()) return TraeExchangeResult.Revoked(20101, "未导入 refreshToken")
+        // 没有 RT 表示「未执行刷新」（不是 20101 吊销）：调用方重读库重试后按缺 RT 提示重授，
+        // 绝不能把老凭据永久标成 REVOKED 而被自动签到隔离。
+        if (triggerRt.isBlank()) return null
         val coord = coordinatedRenew(
             lock = AccountAuthGate.traeLock(accountId),
             triggerRt = triggerRt,
@@ -84,7 +86,8 @@ class TraeAuthService(private val store: TokenStore) {
         val outcome = if (result is TraeExchangeResult.Transient) CheckinOutcome.RETRYABLE else CheckinOutcome.FATAL
         val title = if (result is TraeExchangeResult.Revoked) "Trae 需重新授权" else "Trae 签到失败"
         return latest to Attempt(
-            outcome = outcome, title = title, message = text, checkedInToday = false,
+            // 续期失败只说明本次签到没做成，不代表已确认「今日未签到」（绝不能覆盖旧确认状态）
+            outcome = outcome, title = title, message = text, checkedInToday = null,
             authIsolated = result is TraeExchangeResult.Revoked,
         )
     }
@@ -196,7 +199,7 @@ class TraeAuthService(private val store: TokenStore) {
                 if (status is TraeStatus.AuthFailed) {
                     return current to Attempt(
                         CheckinOutcome.FATAL, "Trae 签到失败",
-                        if (acc.refresh.isBlank()) "未导入 refreshToken，无法自动刷新，请点击「重新授权」"
+                        if (current.refresh.isBlank()) "未导入 refreshToken，无法自动刷新，请点击「重新授权」"
                         else "刷新后仍鉴权失败（code=${status.code}），请点击「重新授权」",
                     )
                 }
@@ -283,7 +286,21 @@ class TraeAuthService(private val store: TokenStore) {
                                         CheckinOutcome.OK, "Trae 今日已签到", retryClaim.message, checkedInToday = true,
                                     )
                                 }
-                                else -> Attempt(CheckinOutcome.FATAL, "Trae 签到失败", "鉴权失效，请点击「重新授权」", checkedInToday = false)
+                                is TraeClaim.Busy -> Attempt(
+                                    CheckinOutcome.RETRYABLE, "Trae 签到失败",
+                                    retryableText(retryClaim.message, attempt, manual), checkedInToday = false,
+                                )
+                                is TraeClaim.Failed -> Attempt(
+                                    if (retryClaim.retryable) CheckinOutcome.RETRYABLE else CheckinOutcome.FATAL,
+                                    "Trae 签到失败",
+                                    if (retryClaim.retryable) retryableText(retryClaim.message, attempt, manual)
+                                    else fatalText(retryClaim.message, retryClaim.code),
+                                    checkedInToday = false,
+                                )
+                                is TraeClaim.AuthFailed -> Attempt(
+                                    CheckinOutcome.FATAL, "Trae 需重新授权",
+                                    "Token 鉴权失效（code=${retryClaim.code}），请点击「重新授权」。", checkedInToday = false,
+                                )
                             }
                         } else {
                             return authService.attemptForRenewFailure(current, rr)

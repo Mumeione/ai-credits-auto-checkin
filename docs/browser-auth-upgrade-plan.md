@@ -11,7 +11,7 @@
 **已经拍板的 7 项**：① WB 和 Trae 都做独立浏览器授权，顺带修好 Trae 旧刷新接口漏读错误码、缺设备签名的问题；② 电脑脚本授权结果按账号存进 `auth_store.json`（不进 git），支持连续加号和一次批量导入；③ WB 默认「只有 401 了才刷新」，不再提前 7 天主动刷；④ `X-Device-Token` 电脑授权时现场生成带上，手机默认不发过期旧值也不伪造报错（留个手动开关）；⑤ App 里 Trae 授权用内置网页自动截获回调，附复制链接/粘贴回调兜底；⑥ 成功通知照常全发，死号只在刚坏时提醒 1 次；⑦ 关掉 App 云备份，私钥存应用私有目录，版本号 `1.6.0`（versionCode 10）。
 
 **其余默认规则（大白话版）**：
-1. **入口**：电脑双击 `run.cmd` 出菜单（1=老办法提取桌面当前号，默认不变；2=WB 浏览器授权新号；3=Trae 浏览器授权新号）。App 里也能直接「浏览器授权加新号」和给某张卡「重新授权」，不用开电脑。
+1. **入口**：电脑双击 `run.cmd` 出常驻菜单（1=WB 浏览器授权新号；2=Trae 浏览器授权新号；3=导出全部账号并复制；4=查看已保存账号；5=老办法提取桌面当前号；0=退出）。App 里也能直接「浏览器授权加新号」和给某张卡「重新授权」，不用开电脑。
 2. **按号存、怎么导进手机**：每个号一套独立登录凭据，按账号 ID 存。电脑上授权完会生成 JSON 并复制到剪贴板，粘进 App 即可；连续授权了好几个号也能打包成一段 JSON 一次导入，老格式照样兼容。
 3. **重授权不串号**：给某张卡点「重新授权」，登回来是同一个号就原位更新凭据、卡片编号不变、失效红标消掉；要是不小心登成了另一个号，弹窗问你是「另存为新账号」还是「取消」，绝不把原来那张卡冲掉。
 4. **死号隔离**：确认 12153（会话被吊销/顶掉）的账号，卡片变红写清原因，旁边就能重授。定时签到跳过它、不再拿死 token 去刷，也不连累其他健康账号；不会因为这个死号触发每天首开 App 的自动补签。
@@ -500,7 +500,7 @@ sealed class WbRefreshResult {
 | `worker/WorkBuddyApi.kt` | `refreshToken` 改为返回 `WbRefreshResult`（保留内部兼容 helper 也行，但建议直接改干净并同步改 2 个调用点）；新增 `classifyWbFailure(resp, json)`（识别数字/字符串 `12153`、`session revoked`、`refresh token revoked`、`Offline user session not found`、`WWW-Authenticate`）；新增 `buildBizHeaders` / `deviceTokenHeader`；`parseJson`、`expiresWithinDays`、`isAuthFailure` 保留。 |
 | `worker/TraeApi.kt` | **不动** `TraeStatus` / `TraeClaim` 子类与 `kindOf` 顺序；把 `companion object exchangeToken(...)` 返回值升级为独立密封类 `TraeExchangeResult`（`Success` / `Revoked(code,msg)` / `NeedDeviceProof` / `DeviceMismatch(code,msg)` / `Transient(msg)`）：有 `devicePriv` 时走新端点 `/trae/api/v3/oauth/ExchangeToken` + `DeviceInfo` + `DeviceProof` + `x-cloudide-token: ""` 头；无私钥老凭据回退旧请求并在失败文案提示重授权以补齐设备证明。同步更新 `TraeWorker` 与 `MainActivity` 两处 `exchangeToken` 调用。 |
 | 新增 `worker/AccountAuthGate.kt` | 按 `accountId` 的 `Mutex` 池 + `withWbAuthLock` / `withTraeAuthLock`（内部二次读库比对 RT 是否已被别人换过），与 `WbCheckinGate` 的关系明确：`WbCheckinGate` 继续串行批量手动/定时大流程，单账号操作走 `AccountAuthGate` 且刷新统一走 `WbAuthService`，不互相嵌套抢锁（统一锁顺序：先全局 `WbCheckinGate`（若在大流程内）后账号锁，严禁反向嵌套）。 |
-| 新增 `worker/WbAuthService.kt` / `worker/TraeAuthService.kt` | 收拢续期（单飞、原子写回、12153 分类、超时纪律）与单账号签到核心逻辑（从 `WorkBuddyWorker.signIn` / `TraeWorker.signIn` 抽出来共用，传 `origin/manual` 标记），让 Worker 与「单账号签到 / 授权后自动验证」复用同一份实现，杜绝口径漂移。 |
+| 新增 `worker/WbAuthEngine.kt` / `worker/TraeAuthEngine.kt` | 收拢续期（单飞、原子写回、12153 分类、超时纪律）与单账号签到核心逻辑（从 `WorkBuddyWorker.signIn` / `TraeWorker.signIn` 抽出来共用，传 `origin/manual` 标记），让 Worker 与「单账号签到 / 授权后自动验证」复用同一份实现，杜绝口径漂移。 |
 | `worker/WorkBuddyWorker.kt` / `TraeWorker.kt` | 遍历账号时跳过已隔离账号（不发网络请求）；把 `active`（未隔离）子集传给 `scheduledRunStatus`；`FATAL` 里识别 `SessionRevoked` / `Trae 20101` 并落库 `authState` 与精确文案；定时链通知按 §5.2 去重，成功通知保持全发。 |
 
 ### 7.4 UI 层
@@ -602,7 +602,7 @@ sealed class WbRefreshResult {
 4. **Turing 与 WB 授权发起实测**：重构后的 `wb_turing_token()` 通过 `ELECTRON_RUN_AS_NODE=1 WorkBuddy-app.exe -e` 实测生成 `v3:` token（1238 字符）；带脚本完整官方头族 + 该新鲜 token 实调生产 `auth/state?platform=workbuddy` 返回 HTTP 200 `code=0`（实测）。
 5. **自动化测试**：新增 `tests/test_extract_tokens.py`（12 项，纯标准库 unittest，全临时目录不碰真实凭据），覆盖 WB 四步授权（含「先落盘再拉账号资料」断言、11217 pending、12005 终态、无 Turing 降级）、Trae 真实 loopback 端口（探测请求不误触发、端口被占自动回退）、二次编码回调解析、端到端模拟浏览器授权入库、字符串错误码拦截；另对 `run.cmd` 在隔离临时目录做 5 个菜单分支 + 参数透传 + 失败不拷旧凭据验证，全部通过（实测）。
 
-## 11. 请你拍板的确认项（审阅后直接回复编号选项即可）
+## 11.1 原始确认项（已全部通过，存档）
 
 - **Q1（平台范围）**
   - **A（推荐）**：WorkBuddy + Trae 都上「单账号浏览器授权」；同时修掉 Trae `exchangeToken` 不读 `ResponseMetadata.Error` 与缺设备证明的隐患。

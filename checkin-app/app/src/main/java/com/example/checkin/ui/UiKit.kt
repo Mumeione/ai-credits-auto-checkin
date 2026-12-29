@@ -63,7 +63,19 @@ object UiKit {
     val DangerCard = Color.parseColor("#FFF8F7")
     val DangerCardLine = Color.parseColor("#F6D6D1")
     val DangerBtnLine = Color.parseColor("#F0B8B0")
+    val DangerAvatarBg = Color.parseColor("#FEE7E5")
+    val DangerHintBg = Color.parseColor("#FDECEA")
+    val DangerTagBg = Color.parseColor("#FEE2E2")
+    val DangerIconStroke = Color.parseColor("#F8E0DC")
+    val DangerSubInk = Color.parseColor("#A15A55")
     val DotWarn = Color.parseColor("#E39A2D")
+    val DotIdle = Color.parseColor("#B6C0D2")
+    val BadgeUnknown = Color.parseColor("#C3CCDC")
+    val HandleBg = Color.parseColor("#D8DFEA")
+    val CloseBg = Color.parseColor("#F3F5F9")
+    val SwitchTrackOff = Color.parseColor("#D9E0EC")
+    val WarnChipBg = Color.parseColor("#FFF1D6")
+    val WarnChipInk = Color.parseColor("#8A4B00")
 
     /** 单个平台的视觉配色（绿 = WorkBuddy，蓝 = Trae）。 */
     data class Accent(

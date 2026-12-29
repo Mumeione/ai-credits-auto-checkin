@@ -109,7 +109,7 @@ object TraeExchangeParser {
             val errData = errObj?.optJSONObject("Data")
             val innerMsg = errData?.optString("__Message.error").orEmpty()
             val rawMsg = errObj?.optString("Message").orEmpty().ifBlank { innerMsg }
-            return classifyError(httpCode, codeInt, rawMsg, forceHttpBusy = httpCode == 429 || httpCode >= 500 && codeInt != 20101)
+            return classifyError(httpCode, codeInt, rawMsg, forceHttpBusy = httpCode == 429 || (httpCode >= 500 && codeInt != 20101))
         }
 
         // 2) 兼容顶层 code / message 结构
@@ -134,7 +134,7 @@ object TraeExchangeParser {
         val msg = rawMsg.trim()
         val low = msg.lowercase()
         return when {
-            code == 20101 || low.contains("invalid_grant") && low.contains("revoked") || low.contains("refresh token is invalid") ->
+            code == 20101 || (low.contains("invalid_grant") && low.contains("revoked")) || low.contains("refresh token is invalid") ->
                 TraeExchangeResult.Revoked(code, msg.ifBlank { "refresh token invalid (code=$code)" })
 
             code == 20405 || low.contains("device proof required") ->
