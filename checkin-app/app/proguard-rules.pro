@@ -18,6 +18,7 @@
 
 # ---------- 网络层 ----------
 -keep class com.example.checkin.network.** { *; }
+-keep class com.example.checkin.oauth.** { *; }
 
 # ---------- Kotlin 元数据（去掉会在部分反射路径上报错） ----------
 -keep class kotlin.Metadata { *; }

@@ -45,14 +45,12 @@ import com.example.checkin.worker.DailySchedule
 import com.example.checkin.worker.OpenCatchup
 import com.example.checkin.worker.OpenCatchupPolicy
 import com.example.checkin.worker.OverviewState
-import com.example.checkin.worker.TraeApi
-import com.example.checkin.worker.TraeStatus
+import com.example.checkin.worker.TraeAuthService
 import com.example.checkin.worker.TraeWorker
-import com.example.checkin.worker.WorkBuddyApi
+import com.example.checkin.worker.WbAuthService
 import com.example.checkin.worker.WbCheckinGate
 import com.example.checkin.worker.WorkBuddyWorker
 import com.example.checkin.worker.cnToday
-import com.example.checkin.worker.intOrNull
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -968,68 +966,24 @@ class MainActivity : ComponentActivity() {
         setStatus("正在查询全部账号，请稍候…", Tone.INFO)
         Thread {
             val lines = mutableListOf<String>()
-            val todayStr = cnToday().toString()
+            var snapshot: Snapshot? = null
             try {
-                val store = TokenStore(applicationContext)
                 runBlocking {
-                    // Trae：遍历全部账号
+                    val store = TokenStore(applicationContext)
+                    val traeService = TraeAuthService(store)
+                    val wbService = WbAuthService(store)
+
                     val traeAccounts = store.getTraeAccounts()
                     if (traeAccounts.isEmpty()) lines.add("Trae：未导入 Token")
                     traeAccounts.forEach { acc ->
-                        if (acc.access.isBlank() || AccountIdentity.isLegacyInvalidToken(acc.access)) {
-                            return@forEach
-                        }
+                        if (acc.access.isBlank() || AccountIdentity.isLegacyInvalidToken(acc.access)) return@forEach
                         try {
-                            // 重新读取最新账号记录，避免拿着循环前快照覆盖并发续期后的 Token
-                            var current = store.getTraeAccounts().firstOrNull { it.id == acc.id }
-                                ?: return@forEach
-                            var api = TraeApi(current.access, current.device)
-                            var status = api.status()
-                            if (status is TraeStatus.AuthFailed) {
-                                val renewed = TraeApi.exchangeToken(current.refresh)
-                                if (renewed != null) {
-                                    current = current.copy(access = renewed.first, refresh = renewed.second)
-                                    store.updateTraeAccount(current)
-                                    api = TraeApi(renewed.first, current.device)
-                                    status = api.status()
-                                }
-                            }
-                            val label = current.display().fullLabel
-                            when (status) {
-                                is TraeStatus.AuthFailed -> lines.add(
-                                    "Trae·$label：Token 失效，请在电脑上重跑 run.cmd 重新提取"
-                                )
-
-                                is TraeStatus.Failed -> lines.add(
-                                    "Trae·$label：查询失败 " +
-                                        status.message.ifBlank { "code=${status.code}" }
-                                )
-
-                                is TraeStatus.Ok -> {
-                                    val json = status.json
-                                    val checkedIn = json.optBoolean("checked_in")
-                                    store.updateTraeAccount(
-                                        current.copy(
-                                            lastResult = if (checkedIn) "今日已签到" else "今日未签到",
-                                            checkedInDate = todayStr,
-                                            checkedIn = checkedIn,
-                                        )
-                                    )
-                                    val usage = api.entUsage()
-                                    val sb = StringBuilder(
-                                        "Trae·$label：今日${if (checkedIn) "已签到" else "未签到"}"
-                                    )
-                                    json.optInt("credits", -1).takeIf { it >= 0 }
-                                        ?.let { sb.append("，今日 +$it") }
-                                    usage?.let { sb.append("\n    额度已用 ${it.first} / ${it.second}") }
-                                    lines.add(sb.toString())
-                                }
-                            }
+                            lines.add(traeService.queryStatusLine(acc))
                         } catch (e: Exception) {
                             lines.add("Trae·${acc.display().fullLabel}：查询失败 ${e.message}")
                         }
                     }
-                    // WorkBuddy：遍历全部账号
+
                     val wbAccounts = store.getWbAccounts()
                     if (wbAccounts.isEmpty()) lines.add("WorkBuddy：未导入 Token")
                     wbAccounts.forEach { acc ->
@@ -1037,75 +991,22 @@ class MainActivity : ComponentActivity() {
                             AccountIdentity.isLegacyInvalidToken(acc.token)
                         ) return@forEach
                         try {
-                            // 与定时/手动签到共用同一把互斥锁（RT 每次续期会轮换，并发刷新会互顶失效）；
-                            // 锁内重新读取最新账号，避免拿着等待期间的旧 Token/旧 RT 去请求
-                            val line = WbCheckinGate.mutex.withLock {
-                                val fresh = store.getWbAccounts().firstOrNull { it.id == acc.id }
-                                    ?: return@withLock null
-                                var current = fresh
-                                var resp = ApiClient.postRaw(
-                                    "${current.domain}/v2/billing/meter/checkin-activity-status",
-                                    "{}", "Bearer ${current.token}",
-                                )
-                                var json = WorkBuddyApi.parseJson(resp.body)
-                                var auth = WorkBuddyApi.isAuthFailure(resp, json)
-                                if (auth) {
-                                    val renewed = WorkBuddyApi.refreshToken(current.refresh)
-                                    if (renewed != null) {
-                                        current = current.copy(token = renewed.first, refresh = renewed.second)
-                                        store.updateWbAccount(current)
-                                        resp = ApiClient.postRaw(
-                                            "${current.domain}/v2/billing/meter/checkin-activity-status",
-                                            "{}", "Bearer ${current.token}",
-                                        )
-                                        json = WorkBuddyApi.parseJson(resp.body)
-                                        auth = WorkBuddyApi.isAuthFailure(resp, json)
-                                    }
-                                }
-                                val label = current.display().fullLabel
-                                val wbJson = json
-                                val data = wbJson?.optJSONObject("data")
-                                when {
-                                    auth -> "WorkBuddy·$label：" +
-                                        (if (current.refresh.isBlank())
-                                            "Token 失效，且未导入 refreshToken（重跑 run.cmd 后重新粘贴即可启用自动续期）"
-                                        else "Token 失效，自动刷新被拒" +
-                                            "（code=${wbJson?.optInt("code") ?: resp.code}），" +
-                                            "请在电脑上重新运行 run.cmd 提取")
-                                    wbJson == null -> "WorkBuddy·$label：查询失败 服务端响应不是合法 JSON" +
-                                        "（HTTP ${resp.code}）"
-                                    wbJson.optInt("code") == 0 && data != null -> {
-                                        val checkedToday = data.optBoolean("today_checked_in")
-                                        store.updateWbAccount(
-                                            current.copy(
-                                                lastResult = if (checkedToday) "今日已签到" else "今日未签到",
-                                                checkedInDate = todayStr,
-                                                checkedIn = checkedToday,
-                                            )
-                                        )
-                                        wbStatusLine(label, checkedToday, data)
-                                    }
-                                    else -> "WorkBuddy·$label：查询失败 " +
-                                        wbJson.optString("msg").ifBlank { wbJson.optString("message") }
-                                            .ifBlank { "服务端返回 code=${wbJson.optInt("code")}" } +
-                                        "（HTTP ${resp.code}）"
-                                }
-                            }
-                            if (line != null) lines.add(line)
+                            // 查询与手动/定时签到共用同一把全局互斥锁，锁内读取最新凭据
+                            val line = WbCheckinGate.mutex.withLock { wbService.queryStatusLine(acc) }
+                            if (line.isNotBlank()) lines.add(line)
                         } catch (e: Exception) {
                             lines.add("WorkBuddy·${acc.display().fullLabel}：查询失败 ${e.message}")
                         }
                     }
+                    snapshot = loadSnapshot()
                 }
-                // 查询已把最新签到状态写回账号：直接读取快照并同步渲染，避免异步刷新导致概览卡片不更新
-                val snapshot = runBlocking { loadSnapshot() }
                 runOnUiThread {
                     querying = false
                     queryBtn.isEnabled = true
                     queryBtn.alpha = 1f
                     queryBtn.text = "查询积分"
                     setStatus("")
-                    render(snapshot)
+                    snapshot?.let { render(it) }
                     showResultDialog("查询结果", lines)
                 }
             } catch (e: Exception) {
@@ -1115,36 +1016,10 @@ class MainActivity : ComponentActivity() {
                     queryBtn.alpha = 1f
                     queryBtn.text = "查询积分"
                     setStatus("查询失败：${e.message}", Tone.ERROR)
-                    // 异常前可能已有部分账号写回，仍刷新一次避免界面与存储不一致
                     refreshAccountLists()
                 }
             }
         }.start()
-    }
-
-    private fun wbStatusLine(
-        label: String,
-        checkedToday: Boolean,
-        data: JSONObject,
-    ): String {
-        val sb = StringBuilder(
-            "WorkBuddy·$label：今日${if (checkedToday) "已签到" else "未签到"}"
-        )
-        (data.intOrNull("today_credit") ?: data.intOrNull("daily_credit"))
-            ?.let { sb.append("，今日 +$it") }
-
-        val activity = data.optString("activity_name").ifBlank { "-" }
-        val serverStreak = data.intOrNull("streak_days")
-        sb.append(
-            if (serverStreak != null) "\n    服务端本期累计 $serverStreak 天（活动：$activity）"
-            else "\n    活动：$activity"
-        )
-
-        val extra = mutableListOf<String>()
-        // total_credits 是本期活动口径，不是账号历史总积分，必须标「本期」
-        data.intOrNull("total_credits")?.let { extra.add("本期累计 $it 积分") }
-        if (extra.isNotEmpty()) sb.append("\n    ").append(extra.joinToString(" · "))
-        return sb.toString()
     }
 
     private fun showResultDialog(title: String, lines: List<String>) {

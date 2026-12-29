@@ -20,6 +20,8 @@ internal data class Attempt(
     val title: String,
     val message: String,
     val checkedInToday: Boolean? = null,
+    /** 本次属于确认死链（12153 revoked/expired）导致的硬失败；不计入自动重试与首日补签失败判定。 */
+    val authIsolated: Boolean = false,
 )
 
 /** 把本次结果写回账号：同时更新展示文案与结构化的今日签到状态（unknown 不覆盖旧值）。 */

@@ -61,7 +61,7 @@ sealed class TraeClaim {
  *   双版本头等）——此前按桌面端全套静态头对齐仍持续 9074，说明多出来的头
  *   没有收益、反而更可疑。
  * - UA 用 `Trae/1.107.1`（VS Code 内核版本，参考实现口径）。
- *   注意它和 `x-app-version` **不是**一回事：后者要用 `product.json.appVersion`（`3.3.102`），
+ *   注意它和 `x-app-version` **不是**一回事：后者要用 `product.json.appVersion`（`3.4.45`），
  *   详见 [APP_VERSION]。
  *
  * 9074 的处置（**2026-09-17 实测已修正，见下方结论**）：
@@ -85,6 +85,7 @@ sealed class TraeClaim {
 class TraeApi(
     private val accessToken: String,
     private val deviceId: String,
+    private val appVersion: String = APP_VERSION,
 ) {
 
     companion object {
@@ -109,14 +110,14 @@ class TraeApi(
         /**
          * `x-app-version` 的取值 = 客户端自己的 `product.json.appVersion`。
          *
-         * 2026-09-17 从本机 `Trae CN` 安装目录读到 `appVersion = 3.3.102`
+         * 2026-09-17 从本机 `Trae CN` 安装目录读到 `appVersion = 3.4.45`
          * （也就是「关于」里显示的 3.3.x 版本），并从客户端源码
          * （`resources/app/out/main.js` 的 `fb()`）确认它发的就是这个字段。
          *
          * ⚠️ 此前这里错用了 VS Code 内核版本 `1.107.1`——版本号对不上会被服务端
          * 当成「未知/过旧客户端」，很可能是 9074 更严格限流的来源之一。
          */
-        private const val APP_VERSION = "3.3.102"
+        private const val APP_VERSION = "3.4.45" // 2026-12-29 本机 product.json 实测值（旧 3.3.102 已过期）
 
         /** UA（参考实现的取值）。注意真实客户端并不发这个自造 UA（待实测是否影响风控）。 */
         private const val UA = "Trae/$IDE_VERSION"
@@ -194,17 +195,17 @@ class TraeApi(
          * - 真实客户端**不发** `X-User-Region`，也**不发** `Trae/...` 这种自造 UA；
          * - 客户端会带 `x-device-brand`（机器型号），我们拿不到该值，所以没发。
          */
-        private fun headers(deviceId: String) = mapOf(
+        private fun headers(deviceId: String, appVersion: String = APP_VERSION) = mapOf(
             "User-Agent" to UA,
             "X-User-Region" to "CN",
             "x-device-id" to deviceId,
             "x-device-type" to "windows",
             "x-os-version" to OS_VERSION,
-            "x-app-version" to APP_VERSION,
+            "x-app-version" to appVersion.ifBlank { APP_VERSION },
         )
 
-        private fun auth(token: String, deviceId: String) =
-            "Cloud-IDE-JWT $token" to headers(deviceId)
+        private fun auth(token: String, deviceId: String, appVersion: String = APP_VERSION) =
+            "Cloud-IDE-JWT $token" to headers(deviceId, appVersion)
 
         /**
          * 判定的中间结果：一次「非成功」响应到底属于哪一类。
@@ -268,43 +269,84 @@ class TraeApi(
             json.optString("message").ifBlank { json.optString("msg") }
 
         /**
-         * 用 refreshToken 调 ExchangeToken 换新 accessToken（可能轮换 refreshToken）。
-         * 兼容两种响应结构：traework2api 的 Result.Token 和 trae-mate 的 data.access_token。
-         * 成功返回 (新 accessToken, 新 refreshToken)，由调用方写回对应账号；失败返回 null
-         * （refreshToken 绑定客户端，Trae CN 桌面端的 refreshToken 由桌面客户端自行刷新，
-         * 第三方刷新可能不被接受）。
+         * 兼容旧签名（无设备私钥的老调用方）；新代码请用 [exchangeTokenDetailed]。
          */
         suspend fun exchangeToken(refreshToken: String): Pair<String, String>? {
-            if (refreshToken.isBlank()) return null
-            val body = JSONObject().apply {
-                put("ClientID", CLIENT_ID)
-                put("RefreshToken", refreshToken)
-                put("ClientSecret", "-")
-                put("UserID", "")
-            }
+            val r = exchangeTokenDetailed(refreshToken = refreshToken, deviceId = "")
+            return (r as? TraeExchangeResult.Success)?.let { it.access to it.refresh }
+        }
+
+        /**
+         * 用 refreshToken 换新 accessToken（返回结构化原因）。
+         * - 有 `devicePriv`（独立授权账号）：走官方新端点 `/trae/api/v3/oauth/ExchangeToken`，
+         *   带 `DeviceInfo` + ECDSA `DeviceProof` 与 `x-cloudide-token: ""` 头（M0 已实测服务端接受签名格式）。
+         * - 无 `devicePriv`（旧桌面提取且未导出私钥）：回退旧端点旧 body，若返回 `20405` 明确提示需重授权补设备证明。
+         * - 错误解析交给 [TraeExchangeParser.parse]，兼容 `ResponseMetadata.Error` 字符串码。
+         */
+        suspend fun exchangeTokenDetailed(
+            refreshToken: String,
+            deviceId: String,
+            machineId: String = "",
+            devicePub: String = "",
+            devicePriv: String = "",
+            clientId: String = CLIENT_ID,
+            appVersion: String = APP_VERSION,
+            platformCode: String = "IDE_PC",
+            postFn: (url: String, body: String, headers: Map<String, String>) -> com.example.checkin.network.HttpResult = { u, b, h ->
+                ApiClient.postRaw(u, b, "", h, connectTimeoutSec = 15, readTimeoutSec = 25)
+            },
+        ): TraeExchangeResult {
+            if (refreshToken.isBlank()) return TraeExchangeResult.Revoked(20101, "refreshToken 为空")
             return try {
-                val resp = parse(ApiClient.post(EXCHANGE, body.toString(), "Bearer")) ?: return null
-                val result = resp.optJSONObject("Result")
-                val data = resp.optJSONObject("data")
-                val newToken = result?.optString("Token").orEmpty().ifBlank {
-                    data?.optString("access_token").orEmpty().ifBlank {
-                        data?.optString("token").orEmpty()
+                if (devicePriv.isNotBlank() && devicePub.isNotBlank()) {
+                    val body = try {
+                        val ident = TraeDeviceInfoInput(
+                            deviceId = deviceId,
+                            machineId = machineId.ifBlank { deviceId },
+                            devicePub = devicePub,
+                            devicePriv = devicePriv,
+                            platformCode = platformCode,
+                        )
+                        val ts = System.currentTimeMillis() / 1000L
+                        val nonce = java.util.UUID.randomUUID().toString().replace("-", "")
+                        TraeExchangeParser.buildRefreshBodyWithProof(
+                            refreshToken, clientId, appVersion.ifBlank { APP_VERSION }, ident, ts, nonce,
+                        ).toString()
+                    } catch (e: Exception) {
+                        return TraeExchangeResult.NeedDeviceProof("设备私钥解析失败，请重新授权：" + (e.message ?: ""))
                     }
+                    val headers = TraeExchangeParser.exchangeHeaders(deviceId, appVersion.ifBlank { APP_VERSION }, true)
+                    val resp = postFn(TraeExchangeParser.EXCHANGE_URL, body, headers)
+                    TraeExchangeParser.parse(resp.code, resp.body)
+                } else {
+                    val body = JSONObject().apply {
+                        put("ClientID", clientId)
+                        put("RefreshToken", refreshToken)
+                        put("ClientSecret", "-")
+                        put("UserID", "")
+                    }.toString()
+                    val headers = linkedMapOf(
+                        "Content-Type" to "application/json",
+                        "Accept" to "*/*",
+                        "User-Agent" to "Trae/${appVersion.ifBlank { APP_VERSION }}",
+                        "x-app-id" to TraeExchangeParser.OAUTH_APP_ID,
+                        "x-platform-code" to platformCode,
+                    )
+                    if (deviceId.isNotBlank()) headers["x-device-id"] = deviceId
+                    val resp = postFn(TraeExchangeParser.LEGACY_EXCHANGE_URL, body, headers)
+                    TraeExchangeParser.parse(resp.code, resp.body)
                 }
-                if (newToken.isBlank()) return null
-                val newRefresh = result?.optString("RefreshToken").orEmpty().ifBlank {
-                    data?.optString("refresh_token").orEmpty()
-                }
-                Pair(newToken, newRefresh)
+            } catch (e: java.net.SocketTimeoutException) {
+                TraeExchangeResult.Transient("兑换请求超时，稍后重试")
             } catch (e: Exception) {
-                null
+                TraeExchangeResult.Transient("兑换网络异常：${e.message ?: e.javaClass.simpleName}")
             }
         }
     }
 
     /** 签到状态。 */
     suspend fun status(): TraeStatus {
-        val (auth, extra) = auth(accessToken, deviceId)
+        val (auth, extra) = auth(accessToken, deviceId, appVersion)
         val resp = ApiClient.postRaw(STATUS, REQ_SOURCE_BODY, auth, extra)
         val json = parse(resp.body)
             ?: return TraeStatus.Failed(-1, "HTTP ${resp.code}：响应不是合法 JSON", retryable = true)
@@ -335,7 +377,7 @@ class TraeApi(
 
     /** 执行签到领取。每轮只调用 1 次（见 [DailySchedule] 的固定重试节奏）。 */
     suspend fun claim(): TraeClaim {
-        val (auth, extra) = auth(accessToken, deviceId)
+        val (auth, extra) = auth(accessToken, deviceId, appVersion)
         val resp = ApiClient.postRaw(CLAIM, REQ_SOURCE_BODY, auth, extra)
         val json = parse(resp.body)
             ?: return TraeClaim.Failed(-1, "HTTP ${resp.code}：响应不是合法 JSON", retryable = true)
@@ -390,7 +432,7 @@ class TraeApi(
      * 失败返回 null（不影响签到主流程）。
      */
     suspend fun entUsage(): Pair<Double, Double>? = try {
-        val (auth, extra) = auth(accessToken, deviceId)
+        val (auth, extra) = auth(accessToken, deviceId, appVersion)
         val json = parse(ApiClient.post(ENT_USAGE, "{}", auth, extra))
         val summary = json?.optJSONObject("usage_summary")
         if (summary != null) {

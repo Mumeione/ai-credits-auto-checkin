@@ -3,6 +3,7 @@ package com.example.checkin.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -29,7 +30,21 @@ data class TraeAccount(
     val checkedInDate: String = "",
     /** 与 [checkedInDate] 对应的确认结果：true 已签到 / false 未签到 / null 未知。 */
     val checkedIn: Boolean? = null,
+    val machineId: String = "",
+    val devicePub: String = "",
+    val devicePriv: String = "",
+    val platformCode: String = "IDE_PC",
+    val clientId: String = "ono9krqynydwx5",
+    val appVersion: String = "",
+    val authSource: String = "desktop_extract",
+    val authState: String = AuthStatus.ACTIVE,
+    val authErrorCode: Int = 0,
+    val authErrorMsg: String = "",
+    val lastAuthChangeAt: Long = 0L,
 ) {
+    fun isAutoSkipped(): Boolean = AuthStatus.isAutoSkipped(authState)
+    fun needsReauthAttention(): Boolean = AuthStatus.needsAttention(authState)
+
     fun display(): AccountDisplay = AccountIdentity.traeDisplay(
         fallbackName = name,
         nickname = nickname,
@@ -54,7 +69,18 @@ data class WbAccount(
     val checkedInDate: String = "",
     /** 与 [checkedInDate] 对应的确认结果：true 已签到 / false 未签到 / null 未知。 */
     val checkedIn: Boolean? = null,
+    val enterpriseId: String = "",
+    val deviceToken: String = "",
+    val deviceTokenAt: Long = 0L,
+    val authSource: String = "desktop_extract",
+    val authState: String = AuthStatus.ACTIVE,
+    val authErrorCode: Int = 0,
+    val authErrorMsg: String = "",
+    val lastAuthChangeAt: Long = 0L,
 ) {
+    fun isAutoSkipped(): Boolean = AuthStatus.isAutoSkipped(authState)
+    fun needsReauthAttention(): Boolean = AuthStatus.needsAttention(authState)
+
     fun display(): AccountDisplay {
         val profile = AccountIdentity.wbProfileFromToken(token)
         return AccountIdentity.wbDisplay(
@@ -95,6 +121,7 @@ class TokenStore(private val context: Context) {
     companion object {
         private val TRAE_ACCOUNTS = stringPreferencesKey("trae_accounts_json")
         private val WB_ACCOUNTS = stringPreferencesKey("wb_accounts_json")
+        private val WB_SEND_DEVICE_TOKEN = booleanPreferencesKey("wb_send_stored_device_token")
 
         // 旧版单账号 key，仅用于迁移
         private val LEGACY_TRAE_ACCESS = stringPreferencesKey("trae_access_token")
@@ -195,6 +222,17 @@ class TokenStore(private val context: Context) {
                 identityKeys = parseKeys(o),
                 checkedInDate = o.optString("checked_in_date"),
                 checkedIn = readCheckedIn(o),
+                machineId = o.optString("machine_id"),
+                devicePub = o.optString("device_pub"),
+                devicePriv = o.optString("device_priv"),
+                platformCode = o.optString("platform_code", "IDE_PC").ifBlank { "IDE_PC" },
+                clientId = o.optString("client_id", "ono9krqynydwx5").ifBlank { "ono9krqynydwx5" },
+                appVersion = o.optString("app_version"),
+                authSource = o.optString("auth_source", "desktop_extract"),
+                authState = o.optString("auth_state", AuthStatus.ACTIVE).ifBlank { AuthStatus.ACTIVE },
+                authErrorCode = o.optInt("auth_error_code", 0),
+                authErrorMsg = o.optString("auth_error_msg"),
+                lastAuthChangeAt = o.optLong("last_auth_change_at", 0L),
             )
         }
     }
@@ -213,11 +251,21 @@ class TokenStore(private val context: Context) {
         nickname: String = "",
         phoneHint: String = "",
         userId: String = "",
+        machineId: String = "",
+        devicePub: String = "",
+        devicePriv: String = "",
+        platformCode: String = "IDE_PC",
+        clientId: String = "",
+        appVersion: String = "",
+        authSource: String = "import_json",
+        targetId: String? = null,
     ): ImportResult = TokenStoreGate.mutex.withLock {
         cleanupTraeLocked()
         val current = readTraeLocked()
         val newKeys = AccountIdentity.traeKeys(access, refresh, userId)
-        val idx = current.indexOfFirst { existing ->
+        val idx = if (targetId != null) {
+            current.indexOfFirst { it.id == targetId }
+        } else current.indexOfFirst { existing ->
             AccountIdentity.matches(traeKeysOf(existing), newKeys) ||
                 (access.isNotBlank() && existing.access == access) ||
                 (refresh.isNotBlank() && existing.refresh.isNotBlank() && existing.refresh == refresh)
@@ -241,6 +289,17 @@ class TokenStore(private val context: Context) {
                 lastResult = "",
                 // 保留旧键并与新键取并集，避免新 Token 缺少某字段时丢掉可匹配身份
                 identityKeys = (old.identityKeys + newKeys).distinct(),
+                machineId = machineId.ifBlank { old.machineId },
+                devicePub = devicePub.ifBlank { old.devicePub },
+                devicePriv = devicePriv.ifBlank { old.devicePriv },
+                platformCode = platformCode.ifBlank { old.platformCode },
+                clientId = clientId.ifBlank { old.clientId },
+                appVersion = appVersion.ifBlank { old.appVersion },
+                authSource = authSource.ifBlank { old.authSource },
+                authState = AuthStatus.ACTIVE,
+                authErrorCode = 0,
+                authErrorMsg = "",
+                lastAuthChangeAt = System.currentTimeMillis(),
             )
             saveTraeAccountsLocked(current.toMutableList().apply { set(idx, updated) })
             return@withLock ImportResult(updated.name, ImportOutcome.UPDATED, updated.display().fullLabel)
@@ -255,10 +314,30 @@ class TokenStore(private val context: Context) {
             nickname = finalNickname,
             hint = finalHint,
             identityKeys = newKeys,
+            machineId = machineId,
+            devicePub = devicePub,
+            devicePriv = devicePriv,
+            platformCode = platformCode.ifBlank { "IDE_PC" },
+            clientId = clientId.ifBlank { "ono9krqynydwx5" },
+            appVersion = appVersion,
+            authSource = authSource.ifBlank { "import_json" },
         )
         saveTraeAccountsLocked(current + created)
         ImportResult(name, ImportOutcome.ADDED, created.display().fullLabel)
     }
+
+    /** 原子局部更新：锁内重读最新对象再应用 transform，绝不拿外部旧快照覆盖刚轮换的新 RT。 */
+    suspend fun patchTraeAccount(id: String, transform: (TraeAccount) -> TraeAccount): TraeAccount? =
+        TokenStoreGate.mutex.withLock {
+            val current = readTraeLocked()
+            val idx = current.indexOfFirst { it.id == id }
+            if (idx < 0) return@withLock null
+            val updated = transform(current[idx]).let { u ->
+                u.copy(identityKeys = (u.identityKeys + AccountIdentity.traeKeys(u.access, u.refresh)).distinct())
+            }
+            saveTraeAccountsLocked(current.toMutableList().apply { set(idx, updated) })
+            updated
+        }
 
     suspend fun updateTraeAccount(account: TraeAccount) {
         TokenStoreGate.mutex.withLock {
@@ -289,7 +368,13 @@ class TokenStore(private val context: Context) {
                         .put("access", a.access).put("refresh", a.refresh)
                         .put("device", a.device).put("last_result", a.lastResult)
                         .put("nickname", a.nickname).put("hint", a.hint)
-                        .put("keys", keysToJson(a.identityKeys)),
+                        .put("keys", keysToJson(a.identityKeys))
+                        .put("machine_id", a.machineId)
+                        .put("device_pub", a.devicePub).put("device_priv", a.devicePriv)
+                        .put("platform_code", a.platformCode).put("client_id", a.clientId)
+                        .put("app_version", a.appVersion).put("auth_source", a.authSource)
+                        .put("auth_state", a.authState).put("auth_error_code", a.authErrorCode)
+                        .put("auth_error_msg", a.authErrorMsg).put("last_auth_change_at", a.lastAuthChangeAt),
                     a.checkedInDate,
                     a.checkedIn,
                 )
@@ -362,6 +447,14 @@ class TokenStore(private val context: Context) {
                 identityKeys = parseKeys(o),
                 checkedInDate = o.optString("checked_in_date"),
                 checkedIn = readCheckedIn(o),
+                enterpriseId = o.optString("enterprise_id"),
+                deviceToken = o.optString("device_token"),
+                deviceTokenAt = o.optLong("device_token_at", 0L),
+                authSource = o.optString("auth_source", "desktop_extract"),
+                authState = o.optString("auth_state", AuthStatus.ACTIVE).ifBlank { AuthStatus.ACTIVE },
+                authErrorCode = o.optInt("auth_error_code", 0),
+                authErrorMsg = o.optString("auth_error_msg"),
+                lastAuthChangeAt = o.optLong("last_auth_change_at", 0L),
             )
         }
     }
@@ -377,11 +470,18 @@ class TokenStore(private val context: Context) {
         nickname: String = "",
         phoneTail: String = "",
         uid: String = "",
+        enterpriseId: String = "",
+        deviceToken: String = "",
+        deviceTokenAt: Long = 0L,
+        authSource: String = "import_json",
+        targetId: String? = null,
     ): ImportResult = TokenStoreGate.mutex.withLock {
         cleanupWbLocked()
         val current = readWbLocked()
         val newKeys = AccountIdentity.wbKeys(token, uid)
-        val idx = current.indexOfFirst { existing ->
+        val idx = if (targetId != null) {
+            current.indexOfFirst { it.id == targetId }
+        } else current.indexOfFirst { existing ->
             AccountIdentity.matches(wbKeysOf(existing), newKeys) ||
                 (token.isNotBlank() && existing.token == token) ||
                 (refresh.isNotBlank() && existing.refresh.isNotBlank() && existing.refresh == refresh)
@@ -401,6 +501,14 @@ class TokenStore(private val context: Context) {
                 lastResult = "",
                 // 保留旧键并与新键取并集，避免 Token 轮换/字段缺失导致再次重复添加
                 identityKeys = (old.identityKeys + newKeys).distinct(),
+                enterpriseId = enterpriseId.ifBlank { old.enterpriseId },
+                deviceToken = deviceToken.ifBlank { old.deviceToken },
+                deviceTokenAt = if (deviceTokenAt > 0L) deviceTokenAt else old.deviceTokenAt,
+                authSource = authSource.ifBlank { old.authSource },
+                authState = AuthStatus.ACTIVE,
+                authErrorCode = 0,
+                authErrorMsg = "",
+                lastAuthChangeAt = System.currentTimeMillis(),
             )
             saveWbAccountsLocked(current.toMutableList().apply { set(idx, updated) })
             return@withLock ImportResult(updated.name, ImportOutcome.UPDATED, updated.display().fullLabel)
@@ -415,10 +523,26 @@ class TokenStore(private val context: Context) {
             nickname = finalNickname,
             phoneTail = finalTail,
             identityKeys = newKeys,
+            enterpriseId = enterpriseId,
+            deviceToken = deviceToken,
+            deviceTokenAt = deviceTokenAt,
+            authSource = authSource.ifBlank { "import_json" },
         )
         saveWbAccountsLocked(current + created)
         ImportResult(name, ImportOutcome.ADDED, created.display().fullLabel)
     }
+
+    suspend fun patchWbAccount(id: String, transform: (WbAccount) -> WbAccount): WbAccount? =
+        TokenStoreGate.mutex.withLock {
+            val current = readWbLocked()
+            val idx = current.indexOfFirst { it.id == id }
+            if (idx < 0) return@withLock null
+            val updated = transform(current[idx]).let { u ->
+                u.copy(identityKeys = (u.identityKeys + AccountIdentity.wbKeys(u.token)).distinct())
+            }
+            saveWbAccountsLocked(current.toMutableList().apply { set(idx, updated) })
+            updated
+        }
 
     suspend fun updateWbAccount(account: WbAccount) {
         TokenStoreGate.mutex.withLock {
@@ -450,7 +574,12 @@ class TokenStore(private val context: Context) {
                         .put("refresh", a.refresh)
                         .put("last_result", a.lastResult)
                         .put("nickname", a.nickname).put("phone_tail", a.phoneTail)
-                        .put("keys", keysToJson(a.identityKeys)),
+                        .put("keys", keysToJson(a.identityKeys))
+                        .put("enterprise_id", a.enterpriseId)
+                        .put("device_token", a.deviceToken).put("device_token_at", a.deviceTokenAt)
+                        .put("auth_source", a.authSource)
+                        .put("auth_state", a.authState).put("auth_error_code", a.authErrorCode)
+                        .put("auth_error_msg", a.authErrorMsg).put("last_auth_change_at", a.lastAuthChangeAt),
                     a.checkedInDate,
                     a.checkedIn,
                 )
@@ -512,6 +641,16 @@ class TokenStore(private val context: Context) {
             invalidRemoved = trae.invalidRemoved + wb.invalidRemoved,
             duplicatesMerged = trae.duplicatesMerged + wb.duplicatesMerged,
         )
+    }
+
+    // ---------- 全局开关 ----------
+
+    /** 是否在请求里发送导入凭据附带的 X-Device-Token 快照（默认 false，避免发过期 token）。 */
+    suspend fun getWbSendDeviceToken(): Boolean =
+        context.dataStore.data.first()[WB_SEND_DEVICE_TOKEN] ?: false
+
+    suspend fun setWbSendDeviceToken(enabled: Boolean) {
+        context.dataStore.edit { it[WB_SEND_DEVICE_TOKEN] = enabled }
     }
 
     // ---------- 命名 ----------
