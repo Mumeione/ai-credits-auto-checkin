@@ -2,12 +2,9 @@
 rem =====================================================================
 rem  Auto Checkin - credential tool for Windows
 rem
-rem  Usage:
-rem    Double-click  -> menu mode (choose 1..5)
-rem    run.cmd ARGS  -> pass ARGS straight to extract_tokens.py
-rem                   e.g. run.cmd --auth wb
-rem                        run.cmd --auth trae --loop
-rem                        run.cmd --export-all
+rem  Double-click -> interactive loop menu (switch WB / Trae freely, export anytime).
+rem  run.cmd ARGS -> pass ARGS straight to extract_tokens.py
+rem                  e.g. run.cmd --auth wb   /   run.cmd --export-all
 rem
 rem  NOTE: keep this file pure ASCII, CRLF line endings, and NO BOM.
 rem =====================================================================
@@ -42,58 +39,23 @@ if errorlevel 1 (
     )
 )
 
-if not "%~1"=="" (
-    set "ARG1=%~1"
-    if /i "!ARG1!"=="--help" goto :run_args_only
-    if /i "!ARG1!"=="-h" goto :run_args_only
-    if /i "!ARG1!"=="/help" goto :end
-    call :archive_old
-    %PY% extract_tokens.py %*
-    goto :after_run
-)
-goto :menu
+if "%~1"=="" goto :interactive
+set "ARG1=%~1"
+if /i "!ARG1!"=="--help" goto :args_only
+if /i "!ARG1!"=="-h" goto :args_only
+call :archive_old
+%PY% extract_tokens.py %*
+goto :after_run
 
-:run_args_only
+:args_only
 %PY% extract_tokens.py %*
 goto :end
 
-:menu
-echo Please choose what to do:
-echo   1. Extract from current PC desktop login (legacy)
-echo   2. Authorize WorkBuddy account via browser (independent session)
-echo   3. Authorize Trae account via browser (independent session)
-echo   4. Export ALL browser-authorized accounts saved in auth_store.json
-echo   5. Exit
-echo.
-set "CHOICE="
-set /p "CHOICE=Enter 1-5 then press Enter: "
-if "%CHOICE%"=="1" goto :menu_1
-if "%CHOICE%"=="2" goto :menu_2
-if "%CHOICE%"=="3" goto :menu_3
-if "%CHOICE%"=="4" goto :menu_4
-if "%CHOICE%"=="5" goto :end
-echo Invalid or empty choice. Nothing was changed.
+:interactive
+rem Interactive mode manages its own store/export/clipboard in Python and loops
+rem until the user chooses 0. Never archive away store files here.
+%PY% extract_tokens.py --interactive --out "checkin_auth.json" --store "auth_store.json"
 goto :end
-
-:menu_1
-call :archive_old
-%PY% extract_tokens.py
-goto :after_run
-
-:menu_2
-call :archive_old
-%PY% extract_tokens.py --auth wb --loop
-goto :after_run
-
-:menu_3
-call :archive_old
-%PY% extract_tokens.py --auth trae --loop
-goto :after_run
-
-:menu_4
-call :archive_old
-%PY% extract_tokens.py --export-all
-goto :after_run
 
 :after_run
 echo.
@@ -113,9 +75,6 @@ if errorlevel 1 (
 ) else (
     echo ==========================================
     echo   DONE - content copied to clipboard
-    echo ------------------------------------------
-    echo   Next: open the App - [Add account] - Paste - Confirm
-    echo   Tip: copy any plain text afterwards to clear clipboard.
     echo ==========================================
 )
 goto :end

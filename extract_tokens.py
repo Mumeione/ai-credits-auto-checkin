@@ -495,6 +495,8 @@ def write_json_atomic(path: str, data) -> None:
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
 
 
@@ -516,29 +518,154 @@ def safe_msg(value: str, limit: int = 160) -> str:
 # 本地多账号独立凭据库 auth_store.json（不进 git）
 # =====================================================================
 
+def _normalize_store(d: dict) -> dict:
+    return {
+        "version": 1,
+        "wb": d.get("wb") if isinstance(d.get("wb"), dict) else {},
+        "trae": d.get("trae") if isinstance(d.get("trae"), dict) else {},
+    }
+
+
+def _extract_json_object_after(raw: str, key: str):
+    """在可能截断的文本里定位 "key": { ... } 并做字符串感知的括号配对提取完整子对象。"""
+    import re
+    m = re.search(r'"' + key + r'"\s*:\s*\{', raw)
+    if not m:
+        return None
+    bstart = raw.find("{", m.start())
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(bstart, len(raw)):
+        ch = raw[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    obj = json.loads(raw[bstart:i + 1])
+                    return obj if isinstance(obj, dict) else None
+                except Exception:
+                    return None
+    return None
+
+
+def _salvage_store(raw: str):
+    """整文件 JSON 解析失败时，尽力把 wb / trae 两个子对象分别抢救回来。"""
+    wb = _extract_json_object_after(raw, "wb")
+    tr = _extract_json_object_after(raw, "trae")
+    if wb is None and tr is None:
+        return None
+    store = {"version": 1, "wb": wb or {}, "trae": tr or {}}
+    print(f"[WARN] 检测到凭据库 JSON 不完整，已自动抢救出 WB {len(store['wb'])} 个、Trae {len(store['trae'])} 个账号并合并修复")
+    return store
+
+
+class _StoreFileLock:
+    """跨进程文件锁（Windows msvcrt.locking），防止多个窗口同时改写 auth_store.json 互相覆盖。"""
+
+    def __init__(self, target_path: str, timeout: float = 20.0):
+        self.lock_path = target_path + ".lock"
+        self.timeout = timeout
+        self.f = None
+
+    def __enter__(self):
+        if sys.platform != "win32":
+            return self
+        import msvcrt
+        self.f = open(self.lock_path, "a+b")
+        self.f.seek(0, os.SEEK_END)
+        if self.f.tell() == 0:
+            self.f.write(b"0")
+            self.f.flush()
+        self.f.seek(0)
+        deadline = time.monotonic() + self.timeout
+        while True:
+            try:
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+                return self
+            except OSError:
+                if time.monotonic() >= deadline:
+                    self.f.close()
+                    self.f = None
+                    raise TimeoutError("等待 auth_store.lock 文件锁超时（可能有其它窗口卡住，请关掉多余窗口后重试）")
+                time.sleep(0.1)
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.f is not None:
+            if sys.platform == "win32":
+                try:
+                    import msvcrt
+                    self.f.seek(0)
+                    msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+                except Exception:
+                    pass
+            self.f.close()
+            self.f = None
+
+
 def load_auth_store(path: str = DEFAULT_STORE) -> dict:
     store = {"version": 1, "wb": {}, "trae": {}}
     if not os.path.exists(path):
         return store
     try:
         with open(path, encoding="utf-8") as f:
-            raw = json.load(f)
-        if isinstance(raw, dict):
-            store["wb"] = raw.get("wb") if isinstance(raw.get("wb"), dict) else {}
-            store["trae"] = raw.get("trae") if isinstance(raw.get("trae"), dict) else {}
-            return store
-    except Exception as e:
-        backup = f"{path}.corrupt.{int(time.time())}"
-        try:
-            os.replace(path, backup)
-            print(f"[WARN] auth_store.json 解析失败已备份到 {backup}: {e}")
-        except Exception:
-            pass
+            raw = f.read()
+    except Exception:
+        return store
+    if not raw.strip():
+        return store
+    try:
+        raw_obj = json.loads(raw)
+        if isinstance(raw_obj, dict):
+            return _normalize_store(raw_obj)
+    except Exception:
+        pass
+    salvaged = _salvage_store(raw)
+    if salvaged is not None:
+        return salvaged
+    backup = f"{path}.corrupt.{int(time.time())}"
+    try:
+        os.replace(path, backup)
+        print(f"[WARN] 凭据库无法解析，已保留备份到 {backup} 后重建")
+    except Exception:
+        pass
     return store
 
 
 def save_auth_store(store: dict, path: str = DEFAULT_STORE) -> None:
     write_json_atomic(path, store)
+
+
+def upsert_store_account(store_path: str, section: str, uid: str, entry: dict,
+                         remove_keys: tuple = (), sync_dict: dict = None) -> dict:
+    """跨进程锁内「重新读磁盘最新文件 → 只合并本条 uid → 原子写回」，绝不拿旧内存快照整库覆盖。"""
+    with _StoreFileLock(store_path):
+        cur = load_auth_store(store_path)
+        cur[section][uid] = entry
+        for rk in remove_keys:
+            if rk and rk != uid:
+                cur[section].pop(rk, None)
+        for k in [k for k, v in list(cur[section].items())
+                  if k != uid and isinstance(v, dict) and entry.get("token")
+                  and v.get("token") == entry.get("token")]:
+            cur[section].pop(k, None)
+        save_auth_store(cur, store_path)
+    if sync_dict is not None:
+        sync_dict.clear()
+        sync_dict.update(cur)
+    return cur
 
 
 # =====================================================================
@@ -778,14 +905,13 @@ def wb_browser_authorize(args, store: dict, store_path: str) -> dict:
                 # ★ 关键纪律：AT/RT 一到手先原子落盘，再去做拉取账号信息等后续步骤
                 uid_jwt, nick_jwt, tail_jwt = wb_account_from_jwt(access)
                 store_uid = uid_jwt or hashlib.sha256(access.encode()).hexdigest()[:16]
-                store["wb"][store_uid] = {
+                upsert_store_account(store_path, "wb", store_uid, {
                     "uid": store_uid, "nickname": nick_jwt, "phone_tail": tail_jwt,
                     "enterprise_id": str(td.get("enterpriseId") or ""),
                     "token": access, "refresh": refresh, "domain": domain,
                     "device_token": device_token, "device_token_at": turing_at,
                     "auth_source": "browser_oauth", "updated_at": int(time.time()),
-                }
-                save_auth_store(store, store_path)
+                }, sync_dict=store)
                 break
             raise RuntimeError("auth/token 返回成功但缺少 accessToken 或 refreshToken")
 
@@ -839,21 +965,17 @@ def wb_browser_authorize(args, store: dict, store_path: str) -> dict:
         # 其它情况不再死等账号接口，JWT 已足够定位账号和尾号
         break
 
-    # 若换过 key 归属，清理临时 key 并按真实 uid 归档（同一 uid 覆盖旧凭据）
-    for k in [k for k, v in store["wb"].items() if v.get("token") == access and k != uid]:
-        del store["wb"][k]
     if not phone_tail and isinstance(abody, dict):
         phone_tail = _tail_from_str(str(abody.get("phoneNumber") or ""))
+    final_uid = uid or hashlib.sha256(access.encode()).hexdigest()[:16]
     entry = {
-        "uid": uid or hashlib.sha256(access.encode()).hexdigest()[:16],
+        "uid": final_uid,
         "nickname": nickname, "phone_tail": phone_tail, "enterprise_id": enterprise_id,
         "token": access, "refresh": refresh, "domain": domain,
         "device_token": device_token, "device_token_at": turing_at,
         "auth_source": "browser_oauth", "updated_at": int(time.time()),
     }
-    store["wb"][entry["uid"]] = entry
-    save_auth_store(store, store_path)
-
+    upsert_store_account(store_path, "wb", entry["uid"], entry, sync_dict=store)
     label = (nickname or "WorkBuddy 账号") + (f"（尾号{phone_tail}）" if phone_tail else f"（ID {uid[-6:]}）")
     print(f"      [OK] 授权账号：{label}")
     print(f"      [OK] 已保存到 {store_path}（同一账号再次授权只覆盖它自己的记录）")
@@ -1457,8 +1579,7 @@ def trae_browser_authorize(args, store: dict, store_path: str) -> dict:
     }
     if not entry["hint"] and entry["uid"]:
         entry["hint"] = f"ID {entry['uid'][-4:]}"
-    store["trae"][uid] = entry
-    save_auth_store(store, store_path)
+    upsert_store_account(store_path, "trae", uid, entry, sync_dict=store)
     print(f"      [OK] 已保存账号 {uid}（尾号/提示 {entry['hint'] or '-'}）到 {store_path}")
 
     print("[4/4] 只读检查签到状态（不调用 claim、不消耗奖励、不刷新 token） ...")
@@ -1550,6 +1671,7 @@ def parse_args(argv=None):
     )
     p.add_argument("--auth", choices=["wb", "workbuddy", "trae"], help="进入单账号浏览器授权模式（不走桌面登录态）")
     p.add_argument("--loop", action="store_true", help="浏览器授权模式下，授权完一个后询问是否继续授权下一个")
+    p.add_argument("--interactive", action="store_true", help="进入常驻循环菜单（双击 run.cmd 默认进入，可随时切换平台或导出）")
     p.add_argument("--no-open", action="store_true", help="不自动打开浏览器，只打印授权链接")
     p.add_argument("--normal-browser", action="store_true", help="Trae 授权不用无痕窗口，改用默认浏览器打开")
     p.add_argument("--no-device-token", action="store_true", help="WorkBuddy 授权时不调用本机 Turing 生成 X-Device-Token")
@@ -1569,11 +1691,176 @@ def parse_args(argv=None):
 
 def _confirm_next_account() -> bool:
     try:
-        ans = input("\n本账号已完成。是否继续授权下一个账号？[y/N]: ").strip().lower()
+        ans = input("\n继续授权【同一个平台】的下一个账号请输入 y 回车；结束请输入 N 回车 [y/N]: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         print("\n已结束连续授权。")
         return False
     return ans in ("y", "yes")
+
+
+def _copy_text_to_win_clipboard(text: str) -> bool:
+    """纯 ctypes 调 Win32 API 写 Unicode 剪贴板（不启动外部进程，中文无乱码）。"""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    CF_UNICODETEXT = 13
+    GMEM_MOVEABLE = 0x0002
+    kernel32 = ctypes.windll.kernel32
+    user32 = ctypes.windll.user32
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    data = text.encode("utf-16-le") + b"\x00\x00"
+    ok = False
+    if user32.OpenClipboard(None):
+        try:
+            user32.EmptyClipboard()
+            h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+            if h:
+                ptr = kernel32.GlobalLock(h)
+                if ptr:
+                    ctypes.memmove(ptr, data, len(data))
+                    kernel32.GlobalUnlock(h)
+                    if user32.SetClipboardData(CF_UNICODETEXT, h):
+                        ok = True
+            if not ok:
+                user32.EmptyClipboard()
+        finally:
+            user32.CloseClipboard()
+    return ok
+
+
+def copy_file_to_clipboard(path: str) -> bool:
+    try:
+        text = open(path, encoding="utf-8").read()
+        return _copy_text_to_win_clipboard(text)
+    except Exception:
+        return False
+
+
+def export_store_to_file(store_path: str, out_path: str) -> tuple:
+    """把 auth_store.json 里全部账号导出到 checkin_auth.json（1 个用扁平格式，多个用 accounts 批量格式）。"""
+    store = load_auth_store(store_path)
+    items = export_all_from_store(store)
+    if not items:
+        return 0, 0, "auth_store.json 里还没有已保存的独立授权账号"
+    payload = items[0] if len(items) == 1 else {"accounts": items}
+    write_json_atomic(out_path, payload)
+    wb_n = sum(1 for x in items if "wb_token" in x)
+    return len(items), wb_n, ""
+
+
+def _print_saved_summary(store_path: str) -> None:
+    store = load_auth_store(store_path)
+    wb, tr = store["wb"], store["trae"]
+    if not wb and not tr:
+        print("  当前 auth_store.json 里还没有保存的独立授权账号。")
+        return
+    print(f"  当前已保存账号（WB {len(wb)} 个 · Trae {len(tr)} 个）：")
+    for k, e in wb.items():
+        hint = f"尾号{e.get('phone_tail')}" if e.get("phone_tail") else f"ID尾号{str(k)[-4:]}"
+        print(f"    [WorkBuddy] {e.get('nickname') or '未命名'}（{hint}）")
+    for k, e in tr.items():
+        print(f"    [Trae]      {e.get('nickname') or '未命名'}（{e.get('hint') or 'ID尾号' + str(k)[-4:]}）")
+
+
+def interactive_menu(args) -> int:
+    """常驻循环菜单：授权完自动回菜单，随时可切换平台或一键导出，绝不被卡在 Y/N。"""
+    out_path = args.out
+    store_path = args.store
+
+    def auto_export_and_copy(reason: str):
+        n, wb_n, err = export_store_to_file(store_path, out_path)
+        if err:
+            print(f"  [提示] {err}")
+            return False
+        copied = copy_file_to_clipboard(out_path)
+        tr_n = n - wb_n
+        fmt = "扁平单账号格式" if n == 1 else '{"accounts":[...]} 批量格式'
+        print(f"\n[自动导出 · {reason}] 已写入 {out_path}（共 {n} 个：WB {wb_n} / Trae {tr_n}，{fmt}）")
+        print(f"  剪贴板复制：{'成功（可直接粘贴到 App）' if copied else '未成功，请手动打开 checkin_auth.json 复制'}")
+        return True
+
+    while True:
+        print("\n" + "=" * 58)
+        print("  签到凭据助手 · 常驻菜单（可连续操作多个账号/平台）")
+        print("=" * 58)
+        print("  1. 浏览器授权 WorkBuddy 账号（添加或更新已有号）")
+        print("  2. 浏览器授权 Trae 账号（无痕窗口打开，添加或更新）")
+        print("  3. 导出 auth_store.json 全部账号到 checkin_auth.json 并复制")
+        print("  4. 查看当前 auth_store.json 里已保存了哪些账号")
+        print("  5. 传统提取电脑桌面端当前登录态（覆盖 checkin_auth.json）")
+        print("  0. 退出")
+        try:
+            choice = input("\n请输入数字后按回车: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            choice = "0"
+            print("")
+
+        if choice == "1" or choice == "2":
+            mode = "wb" if choice == "1" else "trae"
+            try:
+                store = load_auth_store(store_path)
+                if mode == "wb":
+                    wb_browser_authorize(args, store, store_path)
+                else:
+                    trae_browser_authorize(args, store, store_path)
+                auto_export_and_copy("本次授权完成")
+                print("\n  → 已回到主菜单：想继续加别的号直接输入 1 或 2，想复制 JSON 输入 3，想退出输入 0。")
+            except Exception as e:
+                print(f"\n[失败] 本次授权未完成：{e}")
+                print("  已保存过的账号不受影响，已自动回到主菜单，可换其它选项继续。")
+            continue
+
+        if choice == "3":
+            n, wb_n, err = export_store_to_file(store_path, out_path)
+            if err:
+                print(f"[提示] {err}，请先用选项 1 或 2 授权至少一个账号。")
+            else:
+                copied = copy_file_to_clipboard(out_path)
+                print(f"[OK] 已导出全部 {n} 个账号到 {out_path}，剪贴板复制{'成功' if copied else '失败（请手动打开文件复制）'}。")
+                print("     App 导入路径：添加账号 → 备用方式：批量粘贴 JSON 导入（支持批量 accounts 格式）。")
+            continue
+
+        if choice == "4":
+            _print_saved_summary(store_path)
+            continue
+
+        if choice == "5":
+            try:
+                if os.path.exists(out_path):
+                    shutil.copyfile(out_path, out_path + ".before_legacy")
+                result = legacy_desktop_extract(export_device_key=args.export_device_key)
+                if not result:
+                    print("[失败] 未提取到桌面端凭据，原导出文件未改动。")
+                    continue
+                write_json_atomic(out_path, result)
+                copied = copy_file_to_clipboard(out_path)
+                print(f"[OK] 已提取桌面端当前登录态并写入 {out_path}（旧导出文件已备份为 .before_legacy），剪贴板{'已复制' if copied else '复制失败'}。")
+            except Exception as e:
+                print(f"[失败] 传统提取异常：{e}")
+            continue
+
+        if choice in ("0", "q", "quit", "exit"):
+            try:
+                if os.path.exists(store_path):
+                    stale = (not os.path.exists(out_path)) or (os.path.getmtime(store_path) > os.path.getmtime(out_path) + 0.5)
+                    if stale:
+                        n, _, err = export_store_to_file(store_path, out_path)
+                        if not err:
+                            copy_file_to_clipboard(out_path)
+                            print(f"[退出前已自动补导出] {n} 个账号已写入 {out_path}")
+            except Exception as e:
+                print(f"[提示] 退出前自动导出未完成：{e}")
+            print(f"已退出。凭据库位置：{store_path}")
+            return 0
+
+        print("输入无效：请输入 1、2、3、4、5 或 0。")
 
 
 def main(argv=None):
@@ -1585,6 +1872,8 @@ def main(argv=None):
     args = parse_args(argv)
     out_path = args.out
     store_path = args.store
+    if args.interactive:
+        return interactive_menu(args)
     store = load_auth_store(store_path)
 
     if args.export_all:

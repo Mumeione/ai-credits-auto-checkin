@@ -490,6 +490,8 @@ class MainActivity : ComponentActivity() {
         return panel
     }
 
+    private var jsonBackupOpen = false
+
     private fun buildImportBox(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
@@ -517,13 +519,27 @@ class MainActivity : ComponentActivity() {
         }
         addView(browserAuthBtn, lpMatch(BTN_H, topMarginDp = 12))
 
-        addView(TextView(this@MainActivity).apply {
-            text = "或粘贴电脑导出的 JSON（支持单账号或 \"accounts\" 批量格式，同账号自动覆盖）"
+        val backupBox = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val jsonToggleBtn = UiKit.button(
+            this@MainActivity, "备用方式：批量粘贴 JSON 导入（点击展开）", UiKit.Btn.OUTLINE, sizeSp = 12.5f,
+        ) { }
+        jsonToggleBtn.setOnClickListener {
+            jsonBackupOpen = !jsonBackupOpen
+            backupBox.visibility = if (jsonBackupOpen) View.VISIBLE else View.GONE
+            jsonToggleBtn.text = if (jsonBackupOpen) "备用方式：批量粘贴 JSON 导入（点击收起）" else "备用方式：批量粘贴 JSON 导入（点击展开）"
+        }
+        addView(jsonToggleBtn, lpMatch(BTN_H_SOFT, topMarginDp = 10))
+
+        backupBox.addView(TextView(this@MainActivity).apply {
+            text = "用于备份恢复或电脑批量授权结果。支持单账号 JSON 与 \"accounts\" 批量格式（同账号自动覆盖更新）。"
             textSize = 11.5f
             setTextColor(UiKit.Faint)
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(10), 0, 0)
         })
-        tokenInput = EditText(this@MainActivity).apply {
+        this@MainActivity.tokenInput = EditText(this@MainActivity).apply {
             hint = "粘贴 checkin_auth.json 全部内容"
             textSize = 12.5f
             gravity = Gravity.TOP or Gravity.START
@@ -533,9 +549,9 @@ class MainActivity : ComponentActivity() {
             background = UiKit.shape(this@MainActivity, UiKit.FieldBg, 14, 1, UiKit.Line)
             setPadding(dp(12), dp(11), dp(12), dp(11))
         }
-        addView(tokenInput, lpMatch(112, topMarginDp = 8))
-        confirmImportBtn = UiKit.button(this@MainActivity, "确认导入", UiKit.Btn.PRIMARY) { addAccounts() }
-        addView(confirmImportBtn, lpMatch(BTN_H, topMarginDp = 12))
+        backupBox.addView(tokenInput, lpMatch(112, topMarginDp = 8))
+        this@MainActivity.confirmImportBtn = UiKit.button(this@MainActivity, "导入 JSON 凭据", UiKit.Btn.SOFT) { addAccounts() }
+        backupBox.addView(confirmImportBtn, lpMatch(BTN_H, topMarginDp = 10))
 
         deviceTokenToggle = TextView(this@MainActivity).apply {
             textSize = 11.5f
@@ -543,7 +559,8 @@ class MainActivity : ComponentActivity() {
             setPadding(0, dp(12), 0, 0)
             setOnClickListener { toggleDeviceTokenSetting() }
         }
-        addView(deviceTokenToggle)
+        backupBox.addView(deviceTokenToggle)
+        addView(backupBox)
         updateDeviceTokenToggleText()
     }
 

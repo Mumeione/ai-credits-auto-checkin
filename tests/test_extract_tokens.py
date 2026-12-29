@@ -320,5 +320,71 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(items[0]["wb_token"], "AT")
 
 
+class StoreLockAndMenuTests(unittest.TestCase):
+    def test_stale_snapshot_upserts_never_wipe_other_platforms(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "store.json")
+            s1 = ext.load_auth_store(p)
+            s2 = ext.load_auth_store(p)  # 两个窗口都拿着旧的空快照
+            ext.upsert_store_account(p, "wb", "w1", {"uid": "w1", "token": "WA", "refresh": "WR"}, sync_dict=s1)
+            ext.upsert_store_account(p, "trae", "t1", {"uid": "t1", "access": "TA", "refresh": "TR"}, sync_dict=s2)
+            final = ext.load_auth_store(p)
+            self.assertEqual(len(final["wb"]), 1)
+            self.assertEqual(len(final["trae"]), 1, "后一个窗口必须用合并写，不能把前一个窗口的 WB 账号抹掉")
+
+    def test_truncated_json_is_salvaged_not_wiped(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "store.json")
+            # 模拟真实事故现场：wb 写完，trae 还没写就截断
+            full = {"version": 1, "wb": {"w1": {"uid": "w1", "token": "WA", "nickname": "123", "phone_tail": "1161"}}, "trae": {}}
+            txt = json.dumps(full, ensure_ascii=False, indent=2)
+            cut = txt.rfind('"trae"')
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(txt[:cut].rstrip() + ",")
+            st = ext.load_auth_store(p)
+            self.assertIn("w1", st["wb"])
+            self.assertTrue(os.path.exists(p), "可抢救时不应把原文件改名挪走")
+            ext.upsert_store_account(p, "trae", "t9", {"uid": "t9", "access": "TA2"})
+            reloaded = ext.load_auth_store(p)
+            self.assertIn("w1", reloaded["wb"])
+            self.assertIn("t9", reloaded["trae"])
+            json.load(open(p, encoding="utf-8"))  # 修复后必须是合法 JSON
+
+    def test_interactive_menu_can_switch_wb_wb_then_trae_and_export(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "checkin_auth.json")
+            store_p = os.path.join(td, "store.json")
+            args = ext.parse_args(["--interactive", "--out", out, "--store", store_p])
+            calls = []
+
+            def fake_wb(a, store, sp):
+                calls.append("wb")
+                n = len(calls)
+                ext.upsert_store_account(sp, "wb", f"w{n}", {
+                    "uid": f"w{n}", "token": f"WAT{n}", "refresh": f"WRT{n}", "domain": "https://www.workbuddy.cn",
+                    "nickname": f"wb号{n}", "phone_tail": f"000{n}", "auth_source": "browser_oauth",
+                })
+
+            def fake_tr(a, store, sp):
+                calls.append("trae")
+                ext.upsert_store_account(sp, "trae", "t1", {
+                    "uid": "t1", "access": "TAT", "refresh": "TRT", "device": "1234567890123456",
+                    "nickname": "trae号", "hint": "199**02", "auth_source": "browser_oauth",
+                })
+
+            inputs = ["1", "1", "2", "3", "4", "0"]  # 连录两次 WB，然后直接切 Trae，再导出
+            with mock.patch.object(ext, "wb_browser_authorize", side_effect=fake_wb), \
+                    mock.patch.object(ext, "trae_browser_authorize", side_effect=fake_tr), \
+                    mock.patch.object(ext, "copy_file_to_clipboard", return_value=True), \
+                    mock.patch("builtins.input", side_effect=inputs):
+                rc = ext.interactive_menu(args)
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(calls, ["wb", "wb", "trae"])
+            exported = json.load(open(out, encoding="utf-8"))
+            self.assertIn("accounts", exported)
+            self.assertEqual(len(exported["accounts"]), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

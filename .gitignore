@@ -1,6 +1,7 @@
 # 凭据与签名（敏感）
 checkin_auth.json
 checkin_auth.json.bak
+checkin_auth.json.*
 auth_store.json
 auth_store.json.*
 keystore.properties
