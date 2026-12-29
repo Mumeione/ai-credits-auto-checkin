@@ -240,6 +240,13 @@
   .upd-download { flex: 1; height: 40px; border: 0; border-radius: 12px; background: var(--ink); color: #fff; font-family: inherit; font-size: 12.5px; font-weight: 800; display: flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; }
   .upd-later { height: 40px; padding: 0 13px; border-radius: 12px; border: 1px solid var(--line); background: #fff; color: var(--sub); font-family: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; }
 
+  /* ---------- 截图模式：?shot=wb / ?shot=trae（只保留手机，白底） ---------- */
+  body.shot { background: #fff; }
+  body.shot .page { max-width: none; padding: 14px 24px 10px; }
+  body.shot .topnav, body.shot .notes { display: none; }
+  body.shot .layout { display: block; }
+  body.shot .phone-col { width: max-content; margin: 0 auto; }
+
   @media (max-width: 980px) {
     .layout { flex-direction: column; align-items: center; gap: 34px; }
     .notes { width: 100%; max-width: 430px; padding-top: 0; }
@@ -334,27 +341,31 @@
 
       <h3>落地要点（Android）</h3>
       <ul>
-        <li>版本源：<code>GET https://api.github.com/repos/Mumeione/ai-credits-auto-checkin/releases/latest</code>，用 <code>tag_name</code>（如 <code>v1.7.0</code>）和当前 <code>versionName</code> 比较；接口失败 / 限流只提示稍后重试。</li>
+        <li>版本源：<code>GET https://api.github.com/repos/Mumeione/ai-credits-auto-checkin/releases/latest</code>，用 <code>tag_name</code>（如 <code>v1.6.1</code>）和当前 <code>versionName</code> 比较；接口失败 / 限流只提示稍后重试。</li>
         <li>下载跳转：<code>Intent.ACTION_VIEW</code> 优先打开 APK 的 <code>browser_download_url</code>，没有则打开 <code>html_url</code>；不下载到 App 内部、不触发安装。</li>
         <li>状态持久化：记录上次检查日期、可用版本与「以后再说」的版本；每天首次打开检查一次。</li>
         <li>主卡可用 LinearLayout + GradientDrawable 渐变直接搭，不需要自定义 View；整页滚动即可。</li>
       </ul>
 
-      <div class="hintline"><b>可点击试试：</b>顶栏圆形图标（检查更新：转圈 → 发现新版本）· 前往浏览器下载 · 以后再说 · 切换 Tab · 立即签到 · 查询积分</div>
+      <div class="hintline"><b>可点击试试：</b>顶栏圆形图标（检查更新：转圈 → 发现新版本）· 前往浏览器下载 · 以后再说 · 切换 Tab · 立即签到 · 查询积分<br><b>截图：</b>地址后加 <code>?shot=wb</code> 或 <code>?shot=trae</code> 只保留手机画面（白底，供 README 使用）。</div>
     </aside>
   </div>
 </div>
 
 <script>
 (function () {
+  var qs = new URLSearchParams(location.search);
+  // shot=wb / shot=trae：白底只显示手机画面（README 截图）；platform=wb|trae 指定初始页签；
+  // autoupdate=0 关闭「每日自动检查」演示（截图时静止展示）。
+  var shot = qs.get('shot');
   var state = {
-    active: 'wb',
+    active: (shot || qs.get('platform')) === 'trae' ? 'trae' : 'wb',
     updated: '08:12',
     checking: false,
     updateAvailable: false,
     updateDismissed: false,
-    currentVersion: '1.6.0',
-    latestVersion: '1.7.0',
+    currentVersion: '1.6.1',
+    latestVersion: '1.6.2',
     wb: [
       { id: 'wb1', name: '林深', hint: '尾号 4821', balance: 680.06, today: 100, signed: true, period: 1200, reauth: false },
       { id: 'wb2', name: '阿橘', hint: '尾号 0917', balance: 3051.96, today: 0, signed: false, period: 900, reauth: false },
@@ -467,7 +478,7 @@
         '<div class="avatar red">W<span class="badge err">!</span></div>' +
         '<div class="acc-main">' +
           '<div class="acc-name"><span class="nm">' + a.name + '</span><span class="hint">' + a.hint + '</span><span class="tag red">需重授</span></div>' +
-          '<div class="sub red">12153 · 会话已被吊销，已自动跳过</div>' +
+          '<div class="sub red">登录已失效，已自动跳过</div>' +
         '</div>' +
         '<button class="reauth-btn" data-action="reauth-one" data-id="' + a.id + '">重新授权</button>' +
       '</div>';
@@ -613,7 +624,7 @@
     var avatarCls = 'avatar' + (a.reauth ? ' red' : '');
     var status;
     if (isWb) {
-      status = a.reauth ? 'WorkBuddy · 登录会话已被吊销，需重新授权'
+      status = a.reauth ? 'WorkBuddy · 登录已失效，需重新授权'
         : 'WorkBuddy · ' + (a.signed ? '今日已签到' : '今日未签到') + ' · 剩余 ' + fmt2(a.balance) + ' 积分';
     } else {
       status = 'Trae · ' + (a.signed ? '今日已签到' : '今日未签到') + ' · 已用额度 ' + a.used + ' / ' + a.total;
@@ -740,16 +751,25 @@
     }
   });
 
+  if (shot) {
+    document.body.classList.add('shot');
+    renderAll();
+    renderEntry();
+    renderUpdate();
+    return;
+  }
   renderAll();
   renderEntry();
   renderUpdate();
   // 模拟「每日自动检查」：首次打开静默查一次，发现新版本才出现红点 + 更新卡（无 Toast）
-  setTimeout(function () {
-    if (state.checking || state.updateAvailable) return;
-    state.updateAvailable = true;
-    renderEntry();
-    renderUpdate();
-  }, 1400);
+  if (qs.get('autoupdate') !== '0') {
+    setTimeout(function () {
+      if (state.checking || state.updateAvailable) return;
+      state.updateAvailable = true;
+      renderEntry();
+      renderUpdate();
+    }, 1400);
+  }
 })();
 </script>
 </body>
