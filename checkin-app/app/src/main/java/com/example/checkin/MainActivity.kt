@@ -2,10 +2,12 @@ package com.example.checkin
 
 import android.Manifest
 import android.app.Dialog
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.RippleDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -24,6 +26,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -46,7 +49,10 @@ import com.example.checkin.data.ImportOutcome
 import com.example.checkin.data.RunStateStore
 import com.example.checkin.data.TodaySignSummary
 import com.example.checkin.data.TokenStore
+import com.example.checkin.data.AppUpdate
 import com.example.checkin.data.TraeAccount
+import com.example.checkin.data.UpdateCheckResult
+import com.example.checkin.data.UpdateChecker
 import com.example.checkin.data.WbAccount
 import com.example.checkin.data.hasUsableTrae
 import com.example.checkin.data.hasUsableWb
@@ -103,6 +109,13 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val TAB_H = 40
         const val HERO_SIGN_H = 45
+
+        const val PREFS_UPDATE = "update_check"
+        const val KEY_LAST_CHECK_DATE = "last_check_date"
+        const val KEY_AVAILABLE_VERSION = "available_version"
+        const val KEY_AVAILABLE_DOWNLOAD_URL = "available_download_url"
+        const val KEY_AVAILABLE_RELEASE_URL = "available_release_url"
+        const val KEY_DISMISSED_VERSION = "dismissed_version"
     }
 
     // ---------- 视图 ----------
@@ -114,6 +127,15 @@ class MainActivity : ComponentActivity() {
     private lateinit var addLink: TextView
     private lateinit var listContainer: LinearLayout
     private lateinit var toastView: TextView
+    private lateinit var updateBtn: FrameLayout
+    private lateinit var updateBtnIcon: ImageView
+    private lateinit var updateBtnProgress: ProgressBar
+    private lateinit var updateDot: View
+    private lateinit var updateSlot: LinearLayout
+    private var updateInfo: AppUpdate? = null
+    private var updateDismissed = false
+    private var updateChecking = false
+    private var updateCheckManual = false
 
     private var showTrae = true
     private var importing = false
@@ -159,14 +181,18 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        loadSavedUpdateState()
         registerDaily()
         setContentView(buildUi())
         updateTabs()
+        renderUpdateUi()
         // 首次数据加载与「首次打开补签」判定统一在 onResume 里做（onCreate 后必回调）
     }
 
     override fun onResume() {
         super.onResume()
+        // 每日自动检查一次更新（静默，不自动下载/安装；手动按钮随时可查）
+        maybeAutoCheckUpdate()
         // 回到前台：
         // 1) 幂等清理旧版无效凭据 / 合并历史重复（不覆盖有效账号）
         // 2) 仅「当日首次打开 + 自动签到最终失败」时投递一次首次打开补签
@@ -283,7 +309,38 @@ class MainActivity : ComponentActivity() {
         )
         val today = cnToday()
         val weekdays = arrayOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-        topbar.addView(TextView(this).apply {
+        val topRight = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, 0)
+        }
+        // 顶栏：检查更新圆形图标（有新版本时右上角红点；手动检查时转圈）
+        updateBtn = FrameLayout(this).apply {
+            background = UiKit.ripple(this@MainActivity, Color.WHITE, 99, 1, UiKit.Line, 0x14000000)
+            isClickable = true
+            contentDescription = "检查更新"
+            setOnClickListener { manualCheckUpdate() }
+        }
+        updateBtnIcon = ImageView(this).apply {
+            setImageDrawable(UiKit.icon(this@MainActivity, R.drawable.ic_upd, UiKit.Sub, 18))
+            scaleType = ImageView.ScaleType.CENTER
+        }
+        updateBtnProgress = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
+            indeterminateTintList = ColorStateList.valueOf(UiKit.Sub)
+            visibility = View.GONE
+        }
+        updateBtn.addView(updateBtnIcon, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+        updateBtn.addView(updateBtnProgress, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+        updateDot = View(this).apply {
+            background = UiKit.shape(this@MainActivity, UiKit.Danger, 99, 1, Color.WHITE)
+            visibility = View.GONE
+        }
+        updateBtn.addView(updateDot, FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(3)
+            marginEnd = dp(3)
+        })
+        topRight.addView(updateBtn, LinearLayout.LayoutParams(dp(32), dp(32)))
+        topRight.addView(TextView(this).apply {
             text = "${today.monthValue}月${today.dayOfMonth}日 · ${weekdays[today.dayOfWeek.value - 1]}"
             textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
@@ -293,7 +350,8 @@ class MainActivity : ComponentActivity() {
             includeFontPadding = false
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(2) })
+        ).apply { marginStart = dp(8) })
+        topbar.addView(topRight)
         content.addView(topbar)
 
         // ===== 平台分段切换 =====
@@ -313,6 +371,10 @@ class MainActivity : ComponentActivity() {
             LinearLayout.LayoutParams(0, dp(TAB_H), 1f)
         )
         content.addView(tabBar, lpWrap(topMarginDp = 16))
+
+        // ===== 检查更新提示区（手动检查中 / 发现新版本时出现） =====
+        updateSlot = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(updateSlot, lpWrap())
 
         // ===== 余额/额度主卡（内容每次渲染重建） =====
         heroContainer = LinearLayout(this).apply {
@@ -373,6 +435,13 @@ class MainActivity : ComponentActivity() {
             setLineSpacing(dpf(3f), 1f)
             includeFontPadding = false
         }, lpWrap(topMarginDp = 16))
+        content.addView(TextView(this).apply {
+            text = "当前版本 v${appVersionName()}"
+            textSize = 10.5f
+            gravity = Gravity.CENTER
+            setTextColor(UiKit.Faint)
+            includeFontPadding = false
+        }, lpWrap(topMarginDp = 7))
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -1928,6 +1997,247 @@ class MainActivity : ComponentActivity() {
             setDimAmount(0.45f)
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         }
+    }
+
+    // ---------- 检查更新（顶栏图标 + 每日自动检查一次） ----------
+
+    @Suppress("DEPRECATION")
+    private fun appVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName?.takeIf { it.isNotBlank() } ?: "1.0.0"
+    } catch (e: Exception) {
+        "1.0.0"
+    }
+
+    private fun loadSavedUpdateState() {
+        val prefs = getSharedPreferences(PREFS_UPDATE, MODE_PRIVATE)
+        val storedVersion = prefs.getString(KEY_AVAILABLE_VERSION, null) ?: return
+        val current = appVersionName()
+        if (UpdateChecker.isNewer(storedVersion, current)) {
+            updateInfo = AppUpdate(
+                latestVersion = storedVersion,
+                currentVersion = UpdateChecker.cleanVersionText(current),
+                releaseUrl = prefs.getString(KEY_AVAILABLE_RELEASE_URL, null) ?: UpdateChecker.RELEASES_PAGE,
+                downloadUrl = prefs.getString(KEY_AVAILABLE_DOWNLOAD_URL, null) ?: UpdateChecker.RELEASES_PAGE,
+            )
+            updateDismissed = prefs.getString(KEY_DISMISSED_VERSION, null) == storedVersion
+        } else {
+            // 已经升级到该版本或更高，清掉旧的「可用更新」记录
+            prefs.edit()
+                .remove(KEY_AVAILABLE_VERSION)
+                .remove(KEY_AVAILABLE_DOWNLOAD_URL)
+                .remove(KEY_AVAILABLE_RELEASE_URL)
+                .remove(KEY_DISMISSED_VERSION)
+                .apply()
+        }
+    }
+
+    /** 每天首次进入 App 时静默检查一次更新（不自动下载/安装，失败不打扰用户）。 */
+    private fun maybeAutoCheckUpdate() {
+        if (updateChecking) return
+        val prefs = getSharedPreferences(PREFS_UPDATE, MODE_PRIVATE)
+        val today = cnToday().toString()
+        if (prefs.getString(KEY_LAST_CHECK_DATE, "") == today) return
+        startUpdateCheck(manual = false)
+    }
+
+    private fun manualCheckUpdate() {
+        if (updateChecking) return
+        startUpdateCheck(manual = true)
+    }
+
+    private fun startUpdateCheck(manual: Boolean) {
+        if (updateChecking) return
+        updateChecking = true
+        updateCheckManual = manual
+        renderUpdateUi()
+        val current = appVersionName()
+        val checkedDate = cnToday().toString()
+        Thread {
+            val result = UpdateChecker.fetchLatest(current)
+            runOnUiThread {
+                updateChecking = false
+                updateCheckManual = false
+                val prefs = getSharedPreferences(PREFS_UPDATE, MODE_PRIVATE)
+                var toastMsg: String? = null
+                when (result) {
+                    is UpdateCheckResult.Available -> {
+                        val up = result.update
+                        val prevDismissed = prefs.getString(KEY_DISMISSED_VERSION, null)
+                        // 手动检查时清掉「以后再说」重新展示；自动检查只在未忽略该版本时展示
+                        updateDismissed = if (manual) false else (prevDismissed == up.latestVersion)
+                        updateInfo = up
+                        val editor = prefs.edit()
+                            .putString(KEY_LAST_CHECK_DATE, checkedDate)
+                            .putString(KEY_AVAILABLE_VERSION, up.latestVersion)
+                            .putString(KEY_AVAILABLE_DOWNLOAD_URL, up.downloadUrl)
+                            .putString(KEY_AVAILABLE_RELEASE_URL, up.releaseUrl)
+                        if (manual) editor.remove(KEY_DISMISSED_VERSION)
+                        editor.apply()
+                        if (manual) toastMsg = "发现新版本 v${up.latestVersion}"
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        updateInfo = null
+                        updateDismissed = false
+                        prefs.edit()
+                            .putString(KEY_LAST_CHECK_DATE, checkedDate)
+                            .remove(KEY_AVAILABLE_VERSION)
+                            .remove(KEY_AVAILABLE_DOWNLOAD_URL)
+                            .remove(KEY_AVAILABLE_RELEASE_URL)
+                            .remove(KEY_DISMISSED_VERSION)
+                            .apply()
+                        if (manual) toastMsg = "已是最新版本 v${UpdateChecker.cleanVersionText(current)}"
+                    }
+                    is UpdateCheckResult.Failed -> {
+                        // 无论成败都记一次日期：自动检查失败当天不反复重试，手动随时可重试
+                        prefs.edit().putString(KEY_LAST_CHECK_DATE, checkedDate).apply()
+                        if (manual) toastMsg = "检查更新失败，请稍后重试"
+                    }
+                }
+                renderUpdateUi()
+                toastMsg?.let { toast(it) }
+            }
+        }.start()
+    }
+
+    private fun dismissUpdate() {
+        val up = updateInfo ?: return
+        updateDismissed = true
+        getSharedPreferences(PREFS_UPDATE, MODE_PRIVATE).edit()
+            .putString(KEY_DISMISSED_VERSION, up.latestVersion)
+            .apply()
+        renderUpdateUi()
+    }
+
+    private fun openUpdateDownload() {
+        val up = updateInfo ?: return
+        val url = up.downloadUrl.ifBlank { up.releaseUrl }.ifBlank { UpdateChecker.RELEASES_PAGE }
+        toast("正在打开浏览器下载…")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            toast("没有可用的浏览器打开下载链接")
+        }
+    }
+
+    private fun renderUpdateUi() {
+        if (!::updateBtn.isInitialized) return
+        val spinning = updateChecking && updateCheckManual
+        updateBtnIcon.visibility = if (spinning) View.GONE else View.VISIBLE
+        updateBtnProgress.visibility = if (spinning) View.VISIBLE else View.GONE
+        updateBtn.isEnabled = !updateChecking
+        updateBtn.alpha = if (updateChecking && !spinning) 0.82f else 1f
+        updateDot.visibility = if (!spinning && updateInfo != null && !updateDismissed) View.VISIBLE else View.GONE
+
+        updateSlot.removeAllViews()
+        if (spinning) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                background = UiKit.shape(this@MainActivity, Color.WHITE, 14, 1, UiKit.Line)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }
+            row.addView(ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
+                indeterminateTintList = ColorStateList.valueOf(UiKit.Sub)
+            }, LinearLayout.LayoutParams(dp(16), dp(16)))
+            row.addView(TextView(this).apply {
+                text = "正在检查更新…"
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(UiKit.Sub)
+                includeFontPadding = false
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(7) })
+            updateSlot.addView(row, lpWrap(topMarginDp = 12))
+            return
+        }
+        val up = updateInfo
+        if (up == null || updateDismissed) return
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.shape(this@MainActivity, Color.WHITE, 20, 1, UiKit.Line)
+            setPadding(dp(13), dp(13), dp(13), dp(12))
+            elevation = dpf(2f)
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        head.addView(TextView(this).apply {
+            text = "NEW"
+            textSize = 9.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            includeFontPadding = false
+            background = UiKit.shape(this@MainActivity, UiKit.Ink, 99)
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+            letterSpacing = 0.04f
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textCol.addView(TextView(this).apply {
+            text = "发现新版本 v${up.latestVersion}"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiKit.Ink)
+            includeFontPadding = false
+        })
+        textCol.addView(TextView(this).apply {
+            text = "当前 v${up.currentVersion} · 来自 GitHub Releases · 仅提示，不自动安装"
+            textSize = 11f
+            setTextColor(UiKit.Sub)
+            includeFontPadding = false
+            setLineSpacing(dpf(2f), 1f)
+            setPadding(0, dp(3), 0, 0)
+        })
+        head.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(9)
+        })
+        val close = TextView(this).apply {
+            text = "×"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setTextColor(UiKit.Sub)
+            background = UiKit.ripple(this@MainActivity, Color.parseColor("#F3F5F9"), 99, rippleColor = 0x14000000)
+            contentDescription = "以后再说"
+            setOnClickListener { dismissUpdate() }
+        }
+        head.addView(close, LinearLayout.LayoutParams(dp(24), dp(24)))
+        card.addView(head)
+
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val download = TextView(this).apply {
+            text = "前往浏览器下载"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            isSingleLine = true
+            background = UiKit.ripple(this@MainActivity, UiKit.Ink, 12, rippleColor = 0x33FFFFFF)
+            setCompoundDrawables(UiKit.icon(this@MainActivity, R.drawable.ic_external, Color.WHITE, 15), null, null, null)
+            compoundDrawablePadding = dp(6)
+            setOnClickListener { openUpdateDownload() }
+        }
+        actions.addView(download, lpWeighted(40, 1f, endMarginDp = 8))
+        val later = TextView(this).apply {
+            text = "以后再说"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiKit.Sub)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            isSingleLine = true
+            background = UiKit.ripple(this@MainActivity, Color.WHITE, 12, 1, UiKit.Line, 0x14000000)
+            setPadding(dp(13), 0, dp(13), 0)
+            setOnClickListener { dismissUpdate() }
+        }
+        actions.addView(later, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
+        card.addView(actions, lpWrap(topMarginDp = 11))
+        updateSlot.addView(card, lpWrap(topMarginDp = 12))
     }
 
     // ---------- 定时任务 ----------

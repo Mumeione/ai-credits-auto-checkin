@@ -213,6 +213,33 @@
   .toast.on { opacity: 1; transform: translate(-50%, 0); }
   .homebar { position: absolute; left: 50%; bottom: 8px; width: 132px; height: 5px; border-radius: 99px; background: rgba(15,27,51,.28); transform: translateX(-50%); z-index: 95; pointer-events: none; }
 
+  /* ---------- 检查更新（位置对比） ---------- */
+  .phone-col { display: flex; flex-direction: column; align-items: center; }
+  .top-right { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
+  .upd-icon { position: relative; width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line); background: #fff; color: var(--sub); display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; flex: none; }
+  .upd-icon[hidden] { display: none; }
+  .upd-icon:disabled { opacity: .8; cursor: default; }
+  .upd-icon.has-new::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: #DC2626; border: 1.5px solid #fff; }
+  .ver-link { margin-top: 10px; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); background: #fff; color: var(--sub); font-family: inherit; font-size: 11px; font-weight: 700; padding: 6px 12px; border-radius: 999px; cursor: pointer; }
+  .ver-link:disabled { opacity: .75; cursor: default; }
+  .ver-tag { color: var(--faint); font-weight: 600; }
+  .ver-dot { color: #C9D2E0; }
+  .ver-link.has-new { color: #2F5FBF; border-color: #DCE7FA; background: var(--trae-soft); }
+  .ver-plain { margin-top: 7px; font-size: 10.5px; color: var(--faint); }
+  .ver-link .spin { width: 11px; height: 11px; border-width: 1.6px; }
+  .upd-checking { display: flex; align-items: center; justify-content: center; gap: 7px; margin-top: 12px; padding: 10px 12px; border-radius: 14px; background: #fff; border: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--sub); }
+  .upd-checking .spin { width: 13px; height: 13px; }
+  .upd-card { margin-top: 12px; padding: 13px 13px 12px; background: #fff; border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 10px 24px -18px rgba(15,27,51,.35); animation: updpop .25s ease; }
+  @keyframes updpop { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+  .upd-head { display: flex; align-items: flex-start; gap: 9px; }
+  .upd-badge { flex: none; font-size: 9.5px; font-weight: 800; letter-spacing: .04em; color: #fff; background: var(--ink); padding: 3px 7px; border-radius: 99px; margin-top: 1px; }
+  .upd-title { font-size: 14px; font-weight: 800; letter-spacing: -0.01em; color: var(--ink); line-height: 1.3; }
+  .upd-sub { margin-top: 3px; font-size: 11px; color: var(--sub); line-height: 1.5; }
+  .upd-close { margin-left: auto; flex: none; width: 24px; height: 24px; border: 0; border-radius: 50%; background: #F3F5F9; color: var(--sub); font-size: 14px; line-height: 1; cursor: pointer; padding: 0; }
+  .upd-actions { display: flex; gap: 8px; margin-top: 11px; }
+  .upd-download { flex: 1; height: 40px; border: 0; border-radius: 12px; background: var(--ink); color: #fff; font-family: inherit; font-size: 12.5px; font-weight: 800; display: flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; }
+  .upd-later { height: 40px; padding: 0 13px; border-radius: 12px; border: 1px solid var(--line); background: #fff; color: var(--sub); font-family: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+
   @media (max-width: 980px) {
     .layout { flex-direction: column; align-items: center; gap: 34px; }
     .notes { width: 100%; max-width: 430px; padding-top: 0; }
@@ -227,14 +254,15 @@
 <body>
 <div class="page">
   <div class="topnav">
-    <div class="brand">Auto Checkin · UI 重构方案 A <span>已采用 · WorkBuddy 绿 / Trae 蓝</span></div>
+    <div class="brand">Auto Checkin · 方案 A <span>含检查更新（顶栏图标 + 每日自动检查）</span></div>
     <nav class="nav">
       <a class="on" href="ui-redesign-a-tabs.html">A 分页钱包</a>
     </nav>
   </div>
 
   <div class="layout">
-    <div class="phone">
+    <div class="phone-col">
+      <div class="phone">
       <div class="screen" id="screen" data-platform="wb">
         <div class="statusbar">
           <span class="time">8:12</span>
@@ -251,14 +279,18 @@
               <h1>签到助手</h1>
               <p>Trae · WorkBuddy 每日签到</p>
             </div>
-            <div class="date">12月29日 · 周二</div>
+            <div class="top-right">
+              <button class="upd-icon" id="topUpdateBtn" data-action="check-update" aria-label="检查更新" hidden></button>
+              <div class="date">12月29日 · 周二</div>
+            </div>
           </header>
 
           <div class="tabs" id="tabs"></div>
+          <div id="updateSlot"></div>
           <div id="hero"></div>
           <div class="list-head" id="listHead"></div>
           <div id="list"></div>
-          <div class="foot">每天 08:00–08:50 自动签到<br>失败自动重试 3 次，仍失败会发通知提醒</div>
+          <div class="foot" id="foot"></div>
         </div>
 
         <div class="scrim" id="scrim"></div>
@@ -268,6 +300,7 @@
         </div>
         <div class="toast" id="toast"></div>
         <div class="homebar"></div>
+      </div>
       </div>
     </div>
 
@@ -291,14 +324,23 @@
         <li><b>按钮不堆</b>：三颗大按钮收进主卡；「添加账号」变成列表标题右侧的文字按钮；JSON 导入和 X-Device-Token 开关收进底部弹层。</li>
       </ul>
 
-      <h3>落地要点（Android）</h3>
+      <h3>新功能：检查更新（已采用 · 顶栏图标 + 每日自动检查）</h3>
       <ul>
-        <li>主卡可用 LinearLayout + GradientDrawable 渐变直接搭，不需要自定义 View。</li>
-        <li>账号模型要新增结构化字段：剩余积分、今日到账、额度已用/总额、最近查询时间；不要再把信息揉进 lastResult 字符串。</li>
-        <li>整页滚动即可，去掉现在的「单平台最多 3 张、列表内部滚动」。</li>
+        <li><b>顶栏圆形图标</b>：在日期胶囊左侧，点击手动检查（转圈 → 有新版本出更新卡 / 已是最新只弹 Toast）；有新版本时图标右上角<b>红点</b>。</li>
+        <li><b>每日自动检查</b>：每天首次打开 App 静默查一次 GitHub Releases（不转圈、不弹 Toast）；发现新版本才出现更新卡与红点，已是最新或失败不打扰。</li>
+        <li><b>更新卡</b>：显示新版本号与当前版本；「前往浏览器下载」打开系统浏览器（优先 Release 附件里的 APK 直链，没有附件则回退 Release 页面），「以后再说」收起并记住该版本，自动检查不重复打扰，手动点图标还能再看。</li>
+        <li><b>不自动下载、不自动安装</b>；页脚始终显示当前版本号。</li>
       </ul>
 
-      <div class="hintline"><b>可点击试试：</b>切换 Tab · 立即签到（未签号会变已签并更新金额）· 查询积分 · 点账号行 · 列表右上 ＋ 添加</div>
+      <h3>落地要点（Android）</h3>
+      <ul>
+        <li>版本源：<code>GET https://api.github.com/repos/Mumeione/ai-credits-auto-checkin/releases/latest</code>，用 <code>tag_name</code>（如 <code>v1.7.0</code>）和当前 <code>versionName</code> 比较；接口失败 / 限流只提示稍后重试。</li>
+        <li>下载跳转：<code>Intent.ACTION_VIEW</code> 优先打开 APK 的 <code>browser_download_url</code>，没有则打开 <code>html_url</code>；不下载到 App 内部、不触发安装。</li>
+        <li>状态持久化：记录上次检查日期、可用版本与「以后再说」的版本；每天首次打开检查一次。</li>
+        <li>主卡可用 LinearLayout + GradientDrawable 渐变直接搭，不需要自定义 View；整页滚动即可。</li>
+      </ul>
+
+      <div class="hintline"><b>可点击试试：</b>顶栏圆形图标（检查更新：转圈 → 发现新版本）· 前往浏览器下载 · 以后再说 · 切换 Tab · 立即签到 · 查询积分</div>
     </aside>
   </div>
 </div>
@@ -308,6 +350,11 @@
   var state = {
     active: 'wb',
     updated: '08:12',
+    checking: false,
+    updateAvailable: false,
+    updateDismissed: false,
+    currentVersion: '1.6.0',
+    latestVersion: '1.7.0',
     wb: [
       { id: 'wb1', name: '林深', hint: '尾号 4821', balance: 680.06, today: 100, signed: true, period: 1200, reauth: false },
       { id: 'wb2', name: '阿橘', hint: '尾号 0917', balance: 3051.96, today: 0, signed: false, period: 900, reauth: false },
@@ -329,7 +376,8 @@
     ext: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
     doc: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>',
     lock: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2.4"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
-    trash: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12M10 11v5M14 11v5"/></svg>'
+    trash: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12M10 11v5M14 11v5"/></svg>',
+    upd: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16.5V8M8 11.5l4-4 4 4"/></svg>'
   };
 
   function $(id) { return document.getElementById(id); }
@@ -461,6 +509,58 @@
     renderList();
   }
 
+  /* ---------- 检查更新（顶栏图标 + 每日自动检查） ---------- */
+  function renderEntry() {
+    var topBtn = $('topUpdateBtn');
+    topBtn.hidden = false;
+    topBtn.innerHTML = state.checking ? '<span class="spin"></span>' : ICON.upd;
+    topBtn.disabled = state.checking;
+    topBtn.classList.toggle('has-new', state.updateAvailable && !state.updateDismissed);
+    $('foot').innerHTML = '每天 08:00–08:50 自动签到<br>失败自动重试 3 次，仍失败会发通知提醒<div class="ver-plain">当前版本 v' + state.currentVersion + '</div>';
+  }
+
+  function renderUpdate() {
+    var slot = $('updateSlot');
+    if (state.checking) {
+      slot.innerHTML = '<div class="upd-checking"><span class="spin"></span>正在检查更新…</div>';
+      return;
+    }
+    if (!state.updateAvailable || state.updateDismissed) {
+      slot.innerHTML = '';
+      return;
+    }
+    slot.innerHTML = '<div class="upd-card">' +
+      '<div class="upd-head">' +
+        '<span class="upd-badge">NEW</span>' +
+        '<div><div class="upd-title">发现新版本 v' + state.latestVersion + '</div>' +
+        '<div class="upd-sub">当前 v' + state.currentVersion + ' · 来自 GitHub Releases · 仅提示，不自动安装</div></div>' +
+        '<button class="upd-close" data-action="dismiss-update" aria-label="暂不更新">×</button>' +
+      '</div>' +
+      '<div class="upd-actions">' +
+        '<button class="upd-download" data-action="download-update">' + ICON.ext + '前往浏览器下载</button>' +
+        '<button class="upd-later" data-action="dismiss-update">以后再说</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function checkUpdate() {
+    if (state.checking) return;
+    closeSheet();
+    state.checking = true;
+    renderEntry();
+    renderUpdate();
+    setTimeout(function () {
+      state.checking = false;
+      state.updateAvailable = true;
+      state.updateDismissed = false;
+      renderEntry();
+      renderUpdate();
+      toast('发现新版本 v' + state.latestVersion);
+      var view = document.querySelector('.view');
+      if (view) view.scrollTo({ top: 0, behavior: 'smooth' });
+    }, 900);
+  }
+
   /* ---------- Toast / Sheet ---------- */
   var toastTimer = null;
   function toast(msg) {
@@ -588,7 +688,15 @@
     var el = e.target.closest('[data-action]');
     if (!el) return;
     var act = el.dataset.action;
-    if (act === 'tab') {
+    if (act === 'check-update') {
+      checkUpdate();
+    } else if (act === 'download-update') {
+      toast('正在跳转浏览器打开 GitHub Releases 下载…（示意）');
+    } else if (act === 'dismiss-update') {
+      state.updateDismissed = true;
+      renderEntry();
+      renderUpdate();
+    } else if (act === 'tab') {
       if (state.active !== el.dataset.tab) { state.active = el.dataset.tab; renderAll(); }
     } else if (act === 'sign') {
       signPlatform(el.dataset.platform);
@@ -633,6 +741,15 @@
   });
 
   renderAll();
+  renderEntry();
+  renderUpdate();
+  // 模拟「每日自动检查」：首次打开静默查一次，发现新版本才出现红点 + 更新卡（无 Toast）
+  setTimeout(function () {
+    if (state.checking || state.updateAvailable) return;
+    state.updateAvailable = true;
+    renderEntry();
+    renderUpdate();
+  }, 1400);
 })();
 </script>
 </body>
