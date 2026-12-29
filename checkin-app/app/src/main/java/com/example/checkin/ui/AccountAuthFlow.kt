@@ -410,11 +410,19 @@ class AccountAuthFlow(
         addHeadBtn("关闭") { dlg.dismiss() }
 
         root.addView(header)
+        root.addView(TextView(activity).apply {
+            text = "已用干净 Cookie 打开（不影响你外部浏览器登录态），可直接登录目标账号；登录后点页面绿色按钮确认即可。"
+            textSize = 11f
+            setTextColor(UiKit.Sub)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, dp(6), 0, 0)
+        })
         root.addView(webView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(10) })
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url?.toString() ?: return false
+                if (!TraeWebOAuth.isHttpOrHttps(u)) return true // 拦截 trae:// / intent:// 等外部协议，防 WebView 报错白屏
                 if (TraeWebOAuth.isLoopbackCallbackUrl(u)) {
                     onCallback(u, false)
                     return true
@@ -424,6 +432,7 @@ class AccountAuthFlow(
 
             @Deprecated("Deprecated in Java")
             override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+                if (!TraeWebOAuth.isHttpOrHttps(url)) return true
                 if (TraeWebOAuth.isLoopbackCallbackUrl(url)) {
                     onCallback(url, false)
                     return true
@@ -463,6 +472,14 @@ class AccountAuthFlow(
             val dm = activity.resources.displayMetrics
             w.setLayout((dm.widthPixels * 0.96f).toInt(), (dm.heightPixels * 0.9f).toInt())
             w.setDimAmount(0.45f)
+        }
+        // 仅清理 App 沙箱内 WebView 的 Cookie 与存储（不影响用户外部系统浏览器 Cookie）：
+        // 避免打开页先显示上次授权账号的「欢迎回来」卡片，让页面直接出干净登录表单。
+        runCatching {
+            android.webkit.CookieManager.getInstance().removeAllCookies(null)
+            android.webkit.CookieManager.getInstance().flush()
+            android.webkit.WebStorage.getInstance().deleteAllData()
+            webView.clearCache(true)
         }
         webView.loadUrl(authUrl)
     }

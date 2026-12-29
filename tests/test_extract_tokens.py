@@ -31,7 +31,7 @@ def fake_jwt(payload: dict) -> str:
 def make_args(**kw):
     base = dict(
         auth="wb", loop=False, no_open=True, no_device_token=False, timeout=30,
-        port=17388, reuse_pc_device=False, force_login=True, device_id="",
+        port=17388, reuse_pc_device=False, force_login=True, device_id="", normal_browser=False,
         export_all=False, export_device_key=False,
     )
     base.update(kw)
@@ -240,8 +240,9 @@ class TraeOAuthTests(unittest.TestCase):
                 self.assertEqual(resp.status, 200)
                 return True
 
-            args = make_args(auth="trae", port=0, no_open=False)
+            args = make_args(auth="trae", port=0, no_open=False, normal_browser=False)
             with mock.patch.object(ext, "http_json", side_effect=fake_http), \
+                    mock.patch.object(ext, "open_browser_incognito", side_effect=lambda u: (fake_open(u), "MockBrowser")[1]), \
                     mock.patch.object(ext.webbrowser, "open", side_effect=fake_open):
                 result = ext.trae_browser_authorize(args, out_store, store_path)
 
@@ -262,6 +263,38 @@ class TraeOAuthTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 ext.trae_exchange_by_auth_code("bad", "v" * 64, ident, {"client_id": "ono9krqynydwx5", "app_version": "3.4.45"})
             self.assertIn("10101", str(ctx.exception))
+
+
+class IncognitoBrowserTests(unittest.TestCase):
+    def test_picks_edge_inprivate_or_chrome_incognito(self):
+        fake_exe = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+        launched = []
+
+        def fake_popen(cmd):
+            launched.append(cmd)
+            return object()
+
+        real_isfile = os.path.isfile
+
+        def fake_isfile(p):
+            if p == fake_exe:
+                return True
+            return real_isfile(p)
+
+        with mock.patch("os.path.isfile", side_effect=fake_isfile), \
+                mock.patch.object(ext.shutil, "which", return_value=None), \
+                mock.patch.dict(os.environ, {"ProgramFiles(x86)": r"C:\Program Files (x86)"}):
+            label = ext.open_browser_incognito("https://www.trae.cn/authorization?x=1", popen_fn=fake_popen)
+        self.assertIn("Edge", label)
+        self.assertEqual(len(launched), 1)
+        self.assertIn("--inprivate", launched[0])
+        self.assertEqual(launched[0][-1], "https://www.trae.cn/authorization?x=1")
+
+    def test_falls_back_gracefully_when_no_browser(self):
+        with mock.patch("os.path.isfile", return_value=False), \
+                mock.patch.object(ext.shutil, "which", return_value=None):
+            label = ext.open_browser_incognito("https://example.com", popen_fn=lambda cmd: None)
+        self.assertEqual(label, "")
 
 
 class StoreTests(unittest.TestCase):

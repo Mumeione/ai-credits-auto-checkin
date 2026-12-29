@@ -22,9 +22,9 @@ android {
         // versionCode 必须严格递增，否则覆盖安装会报「应用未安装」
         // （v1.0.0 已发布为 versionCode 1；v1.1.x 使用 2；v1.2.0 使用 3；
         //   v1.3.0 使用 4；v1.4.0 使用 5；v1.4.1 使用 6；v1.4.2 使用 7；v1.5.0 使用 8；
-        //   v1.5.1 使用 9）
-        versionCode = 9
-        versionName = "1.5.1"
+        //   v1.5.1 使用 9；v1.6.0 使用 10）
+        versionCode = 10
+        versionName = "1.6.0"
     }
 
     signingConfigs {

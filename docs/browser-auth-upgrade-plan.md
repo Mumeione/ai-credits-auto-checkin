@@ -1,6 +1,6 @@
 # 单账号浏览器独立授权、失效隔离与 12153 / X-Device-Token 兼容升级方案
 
-> 状态：**Q1~Q7 与 §0 其余 8 条规则全部确认；M1（电脑脚本浏览器独立授权）已完成并本地提交，M2~M4（App 侧）待动工**
+> 状态：**Q1~Q7 与 §0 规则全部确认；M1~M4 代码、单测与 Release 打包已完成（已本地提交，未 push）；待真机人工扫码验收与 48h 独立会话观察**
 > 版本目标：`1.6.0`（`versionCode` 9 → 10）
 > 适用基线：App `1.5.1`、`extract_tokens.py`（当前仅提取桌面端「当前登录态」）
 
@@ -628,3 +628,36 @@ sealed class WbRefreshResult {
 
 - **Q7（凭据私钥本地加密与版本号）**
   - `Trae` 设备私钥在 DataStore 中：本期先做 `allowBackup="false"` + 应用私有沙箱（不加 Keystore 加密，减少改动面），版本号定 **`1.6.0`（versionCode 10）** —— 是否同意？
+
+---
+
+## 13. M2~M4 实现与构建核对记录（2026-12-29）
+
+- 里程碑本地 commit（均未 push）：
+  - `e7c6a0b` M1 电脑端浏览器独立授权脚本与凭据库
+  - `5f08526` M2 App 数据/网络/12153 识别/单飞续期与 Trae DeviceProof
+  - `092e310` M3 App 浏览器授权入口、重授归属保护、单号隔离与管理界面
+  - M4 版本 `1.6.0`（`versionCode 10`）、README/CHANGELOG、Release 构建与签名校验（本次提交）
+- 实现中的关键实测结论（对原方案细节的两处收敛）：
+  1. **WorkBuddy refresh 请求头**：保持线上已验证「不带 `Authorization`，只发 `X-Refresh-Token` + `X-Auth-Refresh-Source: plugin`」的口径，不拿真实用户 RT 去冒险试验 Bearer 头。Q4 的「PC 授权实时带 Turing」已落实；App 端留档 `device_token` 默认不发（全局开关在添加面板底部）。
+  2. **失效隔离粒度**：`authState` 分 `REVOKED` / `EXPIRED`（确认死链，自动签到直接跳过且不影响 `scheduledRunStatus`）与 `NEEDS_REAUTH`（非 12153 续期被拒，UI 提示重授但不永久屏蔽自动签到，可自愈），防止边缘网关裸 401 把健康号误隔离。
+- 自动化构建核对结果（实测）：
+  - JVM 单测非缓存重跑 **53 项，0 失败、0 错误、0 跳过**；Python 脚本 12 项离线测试通过。
+  - `assembleRelease`（R8 + lintVitalRelease）通过，零 Kotlin 编译警告；`mapping.txt` 确认 `WorkBuddyWorker`、`TraeWorker`、`MainActivity` 未被混淆改名。
+  - Release APK `versionCode=10`、`versionName=1.6.0`，签名证书 SHA-256 为 `5ac0c9ab377f853fe0b1974a2d33e1fef6c0dbef0d1d3334e6cdf17adb91e164`，与 v1.5.1 完全一致。
+  - 产物：`release/Auto_Checkin-v1.6.0-release.apk`（已签名，`release/` 不入库）。
+
+### 待真机人工验收清单（需要本人扫码/收短信，无法离线代做）
+
+1. 手机覆盖安装 `release/Auto_Checkin-v1.6.0-release.apk`（确认签名一致可直接覆盖，旧账号保留）。
+2. WB 添加新号：App「添加账号 → 浏览器授权添加 WorkBuddy 新账号」扫码登录 → 核对与桌面端 `sid` 不同，桌面端切一次号后该新号仍正常签到。
+3. 单号重授：对现有老号点「管理 → 浏览器重新授权」扫原账号 → 卡片原位更新（编号不变）且状态恢复；再试一次故意登成别的号 → 确认弹窗不冲掉原卡。
+4. Trae 新专属设备号：在 App 内用「浏览器授权」登一个测试 Trae 号 → 看只读验证返回 `code=0` 还是 `9074`，次日实际 `claim` 验证是否避开 9095 与 9074。
+5. 持续观察 ≥48h：对比「App 纯手机 WB 授权（无 Turing）」与「PC 带 Turing 授权导入」会话是否被上游风控清退。
+
+## 14. 真机首轮验证结果与 Trae 授权页体验优化（2026-12-29 实测）
+
+- **WB 独立会话实测成立**：用户实测两次浏览器授权分别登录 `123`（尾号1161）与 `momo`（尾号2102），与桌面端当前登录 `momo`（`sid` 前缀 `b909cac5`）对比：两个浏览器授权会话的 JWT `sid` 前缀分别为 `7b7fa93e`、`5f264514`（彼此不同，也均不同于桌面端 `sid`），AT/RT 字符串均不相同；其中 `momo` 的 `sub` 虽与桌面端相同但 `sid` 不同 → **证明同账号独立浏览器授权确实产生独立会话链**。两个号只读 `checkin-activity-status` 均返回 `HTTP 200 code=0 today_checked_in=true`（之前 12-28 被切号吊销的 `123` 账号经重新独立授权后完全复活）。
+- **Trae 独立授权与专属设备号实测**：用户授权同一 Trae 账号（`uid 4325950461583098`），新 AT/RT 与桌面端字符串不同；新专属设备号 `3220632150168613`（区别于桌面端 `2179703765488332`）调只读 `status` 返回 `code=0`（无 `9074`）。今日该号已签，次日 `claim` 是否避开 9095 待未签状态实测。
+- **Trae 授权页源码核对结论**（`www.trae.cn` 授权页懒加载 chunk `authorization/page.f7640ec6b9.js`）：页面显示的「欢迎回来」本机账号来自 `www.trae.cn` 网页 Cookie 会话，无公开 URL 参数可跳过确认卡（内部 `sso_login_success` 参数会静默授权当前网页账号，禁止使用）；「使用其他账号登录」会先注销网页 Cookie 会话；带 PKCE 时绿色按钮文案虽为「登录并打开 TRAE」，实际 `e7` 执行的是跳转 `http://127.0.0.1:<port>/authorize` 本地回调，不拉起桌面客户端。
+- **优化落地**：电脑 `extract_tokens.py --auth trae` 默认优先用 Edge `--inprivate` / Chrome `--incognito` 无痕窗口打开（不带旧 Cookie、不顶日常浏览器网页登录态；`--normal-browser` 可切回普通窗口）；App Trae WebView 每次授权前仅清理 App 沙箱内 WebView Cookie/存储（不影响外部手机浏览器）并拦截非 `http(s)` 外部协议跳转防白屏。对应单测已补（Python 14 项、JVM 54 项全过），Release 重打包并核对签名一致。

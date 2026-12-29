@@ -119,4 +119,12 @@ class BrowserOAuthProtocolTest {
         assertTrue(TraeWebOAuth.isLoopbackCallbackUrl("http://127.0.0.1:17388/authorize?x=1"))
         assertFalse(TraeWebOAuth.isLoopbackCallbackUrl("https://www.trae.cn/login"))
     }
+
+    @Test
+    fun nonHttpSchemes_areDistinguishedForWebViewInterception() {
+        assertTrue(TraeWebOAuth.isHttpOrHttps("https://www.trae.cn/login"))
+        assertTrue(TraeWebOAuth.isHttpOrHttps("http://127.0.0.1:17388/authorize?x=1"))
+        assertFalse(TraeWebOAuth.isHttpOrHttps("trae://login/callback"))
+        assertFalse(TraeWebOAuth.isHttpOrHttps("intent://scan/#Intent;scheme=trae;end"))
+    }
 }

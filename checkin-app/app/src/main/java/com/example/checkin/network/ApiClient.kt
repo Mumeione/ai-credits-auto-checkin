@@ -67,7 +67,7 @@ object ApiClient {
         httpClient.newCall(request).execute().use { response ->
             val headers = LinkedHashMap<String, String>()
             for (name in response.headers.names()) {
-                val last = response.headers(name)?.lastOrNull() ?: ""
+                val last = response.headers(name).lastOrNull() ?: ""
                 headers[name.lowercase()] = last
             }
             return HttpResult(response.code, response.body?.string() ?: "", headers)

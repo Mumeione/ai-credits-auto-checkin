@@ -103,9 +103,7 @@ class WbAuthService(private val store: TokenStore) {
 
         var resp = call(current)
         var json = WorkBuddyApi.parseJson(resp.body)
-        var renewedOnce = false
         if (WorkBuddyApi.isAuthFailure(resp, json)) {
-            renewedOnce = true
             val rr = renew(current.id, current.refresh)
             if (rr !is WbRefreshResult.Success) {
                 val fail = rr ?: WbRefreshResult.Transient("并发续期未完成")

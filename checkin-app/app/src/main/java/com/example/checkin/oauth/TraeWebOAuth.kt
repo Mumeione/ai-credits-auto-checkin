@@ -90,6 +90,12 @@ object TraeWebOAuth {
         return AUTHORIZE_URL + "?" + params.joinToString("&") { (k, v) -> "${pctEncode(k)}=${pctEncode(v)}" }
     }
 
+    fun isHttpOrHttps(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val t = url.trim().lowercase()
+        return t.startsWith("http://") || t.startsWith("https://")
+    }
+
     fun isLoopbackCallbackUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val low = url.trim().lowercase()

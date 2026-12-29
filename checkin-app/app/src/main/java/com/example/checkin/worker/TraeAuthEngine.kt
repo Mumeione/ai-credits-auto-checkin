@@ -98,18 +98,17 @@ class TraeAuthService(private val store: TokenStore) {
         }
         var api = TraeApi(current.access, current.device, current.appVersion)
         var status = api.status()
-        var renewedOnce = false
         if (status is TraeStatus.AuthFailed) {
-            renewedOnce = true
             when (val rr = renew(current.id, current.refresh)) {
                 is TraeExchangeResult.Success -> Unit
                 null -> Unit // 别人已刷新写回
+                is TraeExchangeResult.Transient -> {
+                    val latest = store.getTraeAccounts().firstOrNull { it.id == acc.id } ?: current
+                    return "Trae·${latest.display().fullLabel}：查询失败 " + renewText(rr)
+                }
                 else -> {
                     val latest = store.getTraeAccounts().firstOrNull { it.id == acc.id } ?: current
-                    if (rr is TraeExchangeResult.Transient) {
-                        return "Trae·${latest.display().fullLabel}：查询失败 " + renewText(rr)
-                    }
-                    return "Trae·${latest.display().fullLabel}：" + renewText(rr ?: TraeExchangeResult.Transient(""))
+                    return "Trae·${latest.display().fullLabel}：" + renewText(rr)
                 }
             }
             current = store.getTraeAccounts().firstOrNull { it.id == current.id } ?: current
@@ -252,7 +251,7 @@ class TraeAuthService(private val store: TokenStore) {
                                 )
                                 else -> Attempt(CheckinOutcome.FATAL, "Trae 签到失败", "鉴权失效，请点击「重新授权」", checkedInToday = false)
                             }
-                        } else if (rr != null) {
+                        } else {
                             return authService.attemptForRenewFailure(current, rr)
                         }
                     }

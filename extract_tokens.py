@@ -15,6 +15,7 @@ import json
 import os
 import queue
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -988,6 +989,38 @@ def trae_device_info(identity: dict, app_version: str, platform_code: str = "IDE
     }
 
 
+def open_browser_incognito(url: str, popen_fn=None) -> str:
+    """优先用 Edge/Chrome 的无痕窗口打开授权链接，避免旧网页 Cookie 显示「本机账号欢迎回来」。
+
+    无痕窗口初始不带 www.trae.cn Cookie，页面会直接出手机号/扫码登录表单，也省去「使用其他账号登录」
+    去注销当前网页会话的步骤。找不到支持无痕启动参数的浏览器时返回空串，由调用方回退默认浏览器。
+    """
+    pf86 = os.environ.get("ProgramFiles(x86)", r"C://Program Files (x86)")
+    pf = os.environ.get("ProgramFiles", r"C://Program Files")
+    local = os.environ.get("LOCALAPPDATA", "")
+    cands = [
+        (shutil.which("msedge"), "--inprivate", "Edge 无痕(InPrivate)窗口"),
+        (os.path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"), "--inprivate", "Edge 无痕(InPrivate)窗口"),
+        (os.path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"), "--inprivate", "Edge 无痕(InPrivate)窗口"),
+        (shutil.which("chrome"), "--incognito", "Chrome 无痕(Incognito)窗口"),
+        (os.path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"), "--incognito", "Chrome 无痕(Incognito)窗口"),
+        (os.path.join(pf, "Google", "Chrome", "Application", "chrome.exe"), "--incognito", "Chrome 无痕(Incognito)窗口"),
+        (os.path.join(local, "Google", "Chrome", "Application", "chrome.exe"), "--incognito", "Chrome 无痕(Incognito)窗口"),
+    ]
+    launch = popen_fn or (lambda cmd: subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    tried = set()
+    for exe, flag, label in cands:
+        if not exe or exe in tried or not os.path.isfile(exe):
+            continue
+        tried.add(exe)
+        try:
+            launch([exe, flag, "--new-window", url])
+            return label
+        except Exception:
+            continue
+    return ""
+
+
 def build_trae_authorize_url(identity: dict, code_challenge: str, port: int, meta: dict) -> str:
     params = [
         ("login_version", "1"),
@@ -1358,11 +1391,21 @@ def trae_browser_authorize(args, store: dict, store_path: str) -> dict:
         print("      授权链接（不泄露给他人）：")
         print("      " + auth_url)
         if not args.no_open:
-            try:
-                webbrowser.open(auth_url)
-                print("      已尝试自动打开默认浏览器，请在官网页面完成登录（短信/扫码/滑块都在官网完成）。")
-            except Exception as e:
-                print(f"      自动打开浏览器失败，请手动复制上方链接到浏览器: {e}")
+            opened_label = ""
+            if not getattr(args, "normal_browser", False):
+                opened_label = open_browser_incognito(auth_url)
+            if opened_label:
+                print(f"      已用 {opened_label} 打开（不带本机网页 Cookie，直接出登录表单，不会显示本机旧账号）。")
+            else:
+                try:
+                    webbrowser.open(auth_url)
+                    print("      已用默认浏览器打开（如需换号，页面若显示『欢迎回来』其它账号，请点『使用其他账号登录』）。")
+                except Exception as e:
+                    print(f"      自动打开浏览器失败，请手动复制上方链接到浏览器: {e}")
+        else:
+            print("      提示：手动在浏览器打开时若显示本机旧账号『欢迎回来』，点『使用其他账号登录』即可。")
+        print("      操作提示：登录完成后页面会出现一次『欢迎回来 <你的账号>』确认卡，点一次绿色按钮即可；")
+        print("                绿色按钮虽写着『登录并打开 TRAE』，但带 PKCE 时实际只跳回本地回调，不会拉起桌面客户端。")
         print("      若浏览器跳转 127.0.0.1 后页面打不开，可复制地址栏完整 URL 粘贴到本窗口后按回车：")
 
         item = None
@@ -1508,6 +1551,7 @@ def parse_args(argv=None):
     p.add_argument("--auth", choices=["wb", "workbuddy", "trae"], help="进入单账号浏览器授权模式（不走桌面登录态）")
     p.add_argument("--loop", action="store_true", help="浏览器授权模式下，授权完一个后询问是否继续授权下一个")
     p.add_argument("--no-open", action="store_true", help="不自动打开浏览器，只打印授权链接")
+    p.add_argument("--normal-browser", action="store_true", help="Trae 授权不用无痕窗口，改用默认浏览器打开")
     p.add_argument("--no-device-token", action="store_true", help="WorkBuddy 授权时不调用本机 Turing 生成 X-Device-Token")
     p.add_argument("--timeout", type=int, default=300, help="等待浏览器授权秒数（默认 300）")
     p.add_argument("--port", type=int, default=17388, help="Trae 本地回调首选端口（默认 17388，被占自动换随机端口）")
