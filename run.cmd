@@ -1,19 +1,15 @@
 @echo off
 rem =====================================================================
-rem  Auto Checkin - one-click token extractor (Windows)
+rem  Auto Checkin - credential tool for Windows
 rem
-rem  Usage:  double-click this file, or run  run.cmd  in cmd.exe
+rem  Usage:
+rem    Double-click  -> menu mode (choose 1..5)
+rem    run.cmd ARGS  -> pass ARGS straight to extract_tokens.py
+rem                   e.g. run.cmd --auth wb
+rem                        run.cmd --auth trae --loop
+rem                        run.cmd --export-all
 rem
-rem  What it does:
-rem    1. finds Python (py launcher first, then python on PATH)
-rem    2. installs pycryptodome if it is missing
-rem    3. runs extract_tokens.py  ->  checkin_auth.json
-rem    4. copies checkin_auth.json to the clipboard, so you can paste
-rem       it straight into the App (long-press the input box -> Paste)
-rem
-rem  NOTE: keep this file pure ASCII and CRLF.
-rem  cmd.exe parses .cmd files with the OEM code page, so UTF-8 text
-rem  here would corrupt the parsing of every following line.
+rem  NOTE: keep this file pure ASCII, CRLF line endings, and NO BOM.
 rem =====================================================================
 setlocal enabledelayedexpansion
 chcp 65001 >nul
@@ -21,11 +17,10 @@ cd /d "%~dp0"
 set "PYTHONUTF8=1"
 
 echo ==========================================
-echo   Auto Checkin  -  Token Extractor
+echo   Auto Checkin  -  Credential Tool
 echo ==========================================
 echo.
 
-rem ---------- 1. locate python ----------
 set "PY="
 where py >nul 2>nul && set "PY=py -3"
 if not defined PY (
@@ -34,64 +29,100 @@ if not defined PY (
 if not defined PY (
     echo [ERROR] Python not found.
     echo         Install Python 3.8+ and tick "Add python.exe to PATH".
-    echo         https://www.python.org/downloads/
     goto :end
 )
-echo [1/3] Python found:
-%PY% --version
-echo.
 
-rem ---------- 2. make sure pycryptodome is available ----------
 %PY% -c "import Crypto" >nul 2>nul
 if errorlevel 1 (
-    echo [2/3] pycryptodome missing, installing ...
+    echo Installing pycryptodome ...
     %PY% -m pip install -q --disable-pip-version-check pycryptodome
     if errorlevel 1 (
-        echo [ERROR] pip install failed. Run it manually:
-        echo         %PY% -m pip install pycryptodome
+        echo [ERROR] pip install failed. Run manually: %PY% -m pip install pycryptodome
         goto :end
     )
-) else (
-    echo [2/3] pycryptodome already installed.
 )
-echo.
 
-rem ---------- 3. extract ----------
-rem Move the previous result aside first, so a failed run can never
-rem make us copy a stale file into the clipboard.
-if exist "checkin_auth.json" move /y "checkin_auth.json" "checkin_auth.json.bak" >nul
+if not "%~1"=="" (
+    set "ARG1=%~1"
+    if /i "!ARG1!"=="--help" goto :run_args_only
+    if /i "!ARG1!"=="-h" goto :run_args_only
+    if /i "!ARG1!"=="/help" goto :end
+    call :archive_old
+    %PY% extract_tokens.py %*
+    goto :after_run
+)
+goto :menu
 
-echo [3/3] Reading desktop client credentials ...
+:run_args_only
+%PY% extract_tokens.py %*
+goto :end
+
+:menu
+echo Please choose what to do:
+echo   1. Extract from current PC desktop login (legacy)
+echo   2. Authorize WorkBuddy account via browser (independent session)
+echo   3. Authorize Trae account via browser (independent session)
+echo   4. Export ALL browser-authorized accounts saved in auth_store.json
+echo   5. Exit
 echo.
+set "CHOICE="
+set /p "CHOICE=Enter 1-5 then press Enter: "
+if "%CHOICE%"=="1" goto :menu_1
+if "%CHOICE%"=="2" goto :menu_2
+if "%CHOICE%"=="3" goto :menu_3
+if "%CHOICE%"=="4" goto :menu_4
+if "%CHOICE%"=="5" goto :end
+echo Invalid or empty choice. Nothing was changed.
+goto :end
+
+:menu_1
+call :archive_old
 %PY% extract_tokens.py
+goto :after_run
+
+:menu_2
+call :archive_old
+%PY% extract_tokens.py --auth wb --loop
+goto :after_run
+
+:menu_3
+call :archive_old
+%PY% extract_tokens.py --auth trae --loop
+goto :after_run
+
+:menu_4
+call :archive_old
+%PY% extract_tokens.py --export-all
+goto :after_run
+
+:after_run
 echo.
-
 if not exist "checkin_auth.json" (
-    echo [ERROR] checkin_auth.json was not generated.
-    echo         Make sure Trae / WorkBuddy desktop is logged in with the
-    echo         account you want, then run this script again.
-    echo         Previous result kept at checkin_auth.json.bak
+    echo [ERROR] No new checkin_auth.json was generated, nothing copied to clipboard.
+    if exist "checkin_auth.json.bak" echo         Previous result is safe at checkin_auth.json.bak
     goto :end
 )
-
 for %%A in ("checkin_auth.json") do set "SZ=%%~zA"
-if "%SZ%"=="0" (
-    echo [ERROR] checkin_auth.json is empty.
+if "!SZ!"=="0" (
+    echo [ERROR] checkin_auth.json is empty, nothing copied.
     goto :end
 )
-
 type "checkin_auth.json" | clip
 if errorlevel 1 (
-    echo [WARN] Could not copy to clipboard.
-    echo        Open checkin_auth.json and copy its content manually.
+    echo [WARN] Could not copy to clipboard. Open checkin_auth.json and copy manually.
 ) else (
     echo ==========================================
     echo   DONE - content copied to clipboard
     echo ------------------------------------------
-    echo   Next: open the App, tap [add account],
-    echo   long-press the input box and Paste.
+    echo   Next: open the App - [Add account] - Paste - Confirm
+    echo   Tip: copy any plain text afterwards to clear clipboard.
     echo ==========================================
 )
+goto :end
+
+:archive_old
+if exist "checkin_auth.json" move /y "checkin_auth.json" "checkin_auth.json.bak" >nul
+exit /b 0
 
 :end
 echo.

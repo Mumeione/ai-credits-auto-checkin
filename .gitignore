@@ -1,6 +1,8 @@
 # 凭据与签名（敏感）
 checkin_auth.json
 checkin_auth.json.bak
+auth_store.json
+auth_store.json.*
 keystore.properties
 **/keystore/
 *.jks
@@ -14,6 +16,10 @@ local.properties
 # 本地备份与发布产物（release 资产通过 GitHub Release 附件发布）
 README_local.md
 release/
+
+# Python 缓存
+__pycache__/
+*.pyc
 
 # IDE
 .idea/
