@@ -2,34 +2,46 @@ package com.example.checkin
 
 import android.Manifest
 import android.app.Dialog
-import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ListenableWorker
 import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkManager
 import com.example.checkin.data.AccountDisplay
-import com.example.checkin.data.AuthImportParser
-import com.example.checkin.ui.AccountAuthFlow
 import com.example.checkin.data.AccountIdentity
+import com.example.checkin.data.AuthImportParser
 import com.example.checkin.data.CleanupSummary
+import com.example.checkin.data.CreditSummary
 import com.example.checkin.data.ImportOutcome
 import com.example.checkin.data.RunStateStore
 import com.example.checkin.data.TodaySignSummary
@@ -39,43 +51,43 @@ import com.example.checkin.data.WbAccount
 import com.example.checkin.data.hasUsableTrae
 import com.example.checkin.data.hasUsableWb
 import com.example.checkin.data.summarizeToday
-import com.example.checkin.network.ApiClient
+import com.example.checkin.ui.AccountAuthFlow
 import com.example.checkin.ui.UiKit
 import com.example.checkin.worker.CN_ZONE
+import com.example.checkin.worker.CheckinOutcome
 import com.example.checkin.worker.DailyPhase
 import com.example.checkin.worker.DailySchedule
 import com.example.checkin.worker.OpenCatchup
 import com.example.checkin.worker.OpenCatchupPolicy
 import com.example.checkin.worker.OverviewState
 import com.example.checkin.worker.TraeAuthService
-import com.example.checkin.worker.WbAuthService
-import com.example.checkin.worker.withAttempt
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.example.checkin.worker.TraeWorker
+import com.example.checkin.worker.WbAuthService
 import com.example.checkin.worker.WbCheckinGate
 import com.example.checkin.worker.WorkBuddyWorker
 import com.example.checkin.worker.cnToday
+import com.example.checkin.worker.withAttempt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONObject
+import kotlinx.coroutines.withContext
 import java.time.ZonedDateTime
 
 /**
- * 单页 UI（1.5.0 视觉重构）：白底 + 低饱和柔和蓝主按钮。
+ * 单页 UI（方案 A「分页钱包」）：
  *
- * - 顶部：标题 / 日期胶囊 / 两个平台概览卡片（账号数 + 当日自动签到状态）
- * - 操作：Trae / WorkBuddy 蓝色签到按钮 + 浅蓝「查询积分」
- * - 列表：平台分段切换；单平台账号列表最多显示 3 张卡片，超出在列表内部滚动
- * - 账号卡片：昵称 + 尾号（取不到昵称回退为「账号N」）+ 最近结果
- * - 打开 App 不再自动补签：只有「当日首次打开 + 自动签到最终失败」才由 [OpenCatchup]
- *   投递一次补签任务（origin=catchup），其余情况只展示状态。
+ * - 顶部分段切换 Trae（蓝）/ WorkBuddy（绿），页签带状态圆点与已签比例；
+ * - 渐变主卡：WorkBuddy 显示剩余积分合计，Trae 显示已用额度 + 进度条；
+ *   「立即签到」「查询积分」收进主卡，积分结果直接写回主卡与账号行（带更新时间）；
+ * - 账号卡只展示「该号余额/额度 + 异常状态」：已签只用头像 ✓ 角标，未签挂「未签」，
+ *   失效挂「需重授 + 重新授权」，不再重复书写「今日已签到」；
+ * - 「＋ 添加」「管理」「设置」都走底部弹层；提示统一为底部 Toast（错误详情仍可弹窗）。
+ *
+ * 保留全部既有行为：打开 App 不再无条件补签（只有「当日首次打开 + 自动签到最终失败」
+ * 才由 [OpenCatchup] 投递一次补签），手动签到与定时链共用锁和失效隔离。
  */
 class MainActivity : ComponentActivity() {
-
-    private data class TileViews(val count: TextView, val status: TextView)
 
     private data class Snapshot(
         val trae: List<TraeAccount>,
@@ -86,62 +98,53 @@ class MainActivity : ComponentActivity() {
         val wbToday: TodaySignSummary,
     )
 
-    private enum class Tone { INFO, OK, ERROR }
+    private data class TabViews(val container: LinearLayout, val dot: View, val label: TextView)
 
     private companion object {
-        const val BTN_H = 48
-        const val BTN_H_SUB = 44
-        const val BTN_H_SOFT = 44
-        const val CARD_H = 64
-        const val CARD_GAP = 8
-        const val MAX_VISIBLE_ACCOUNTS = 3
+        const val TAB_H = 40
+        const val HERO_SIGN_H = 45
     }
 
     // ---------- 视图 ----------
-    private lateinit var traePanel: LinearLayout
-    private lateinit var wbPanel: LinearLayout
-    private lateinit var traeList: LinearLayout
-    private lateinit var wbList: LinearLayout
-    private lateinit var traeScroll: ScrollView
-    private lateinit var wbScroll: ScrollView
-    private lateinit var traeListHint: TextView
-    private lateinit var wbListHint: TextView
-    private lateinit var traeTab: TextView
-    private lateinit var wbTab: TextView
-    private lateinit var addToggle: TextView
-    private lateinit var importBox: LinearLayout
-    private lateinit var tokenInput: EditText
-    private lateinit var confirmImportBtn: TextView
-    private lateinit var statusBanner: LinearLayout
-    private lateinit var statusText: TextView
-    private lateinit var traeBtn: TextView
-    private lateinit var wbBtn: TextView
-    private lateinit var queryBtn: TextView
-    private lateinit var traeTile: TileViews
-    private lateinit var wbTile: TileViews
+    private lateinit var heroContainer: LinearLayout
+    private lateinit var traeTab: TabViews
+    private lateinit var wbTab: TabViews
+    private lateinit var listTitle: TextView
+    private lateinit var listCount: TextView
+    private lateinit var addLink: TextView
+    private lateinit var listContainer: LinearLayout
+    private lateinit var toastView: TextView
+
     private var showTrae = true
     private var importing = false
     private var querying = false
-    private lateinit var browserAuthBtn: TextView
-    private lateinit var deviceTokenToggle: TextView
-    private var _authFlow: AccountAuthFlow? = null
+    private val signing = mutableSetOf<String>()
     private val singleRunning = mutableSetOf<String>()
+    private var lastSnapshot: Snapshot? = null
+
+    private var _authFlow: AccountAuthFlow? = null
+    private val handler = Handler(Looper.getMainLooper())
+
+    private val hideToastRunnable = Runnable {
+        if (::toastView.isInitialized) {
+            toastView.animate().cancel()
+            toastView.animate().alpha(0f).setDuration(180)
+                .withEndAction { toastView.visibility = View.GONE }.start()
+        }
+    }
 
     private fun authFlow(): AccountAuthFlow = _authFlow ?: AccountAuthFlow(
         this, TokenStore(applicationContext)
     ) { msg, tone ->
         runOnUiThread {
             refreshAccountLists()
-            val t = when (tone) {
-                AccountAuthFlow.TONE_OK -> Tone.OK
-                AccountAuthFlow.TONE_ERR -> Tone.ERROR
-                else -> Tone.INFO
+            if (tone == AccountAuthFlow.TONE_ERR && msg.length > 90) {
+                showResultDialog("授权提示", listOf(msg))
+            } else {
+                toast(msg)
             }
-            setStatus(msg, t, if (t == Tone.OK || t == Tone.INFO) 9000 else 0)
         }
     }.also { _authFlow = it }
-
-    private val handler = Handler(Looper.getMainLooper())
 
     private fun dp(v: Int): Int = UiKit.dp(this, v)
     private fun dpf(v: Float): Float = UiKit.dpf(this, v)
@@ -192,10 +195,10 @@ class MainActivity : ComponentActivity() {
                     val msgs = mutableListOf<String>()
                     if (summary.changed) msgs.add(cleanupMessage(summary))
                     if (catchupKinds.isNotEmpty()) msgs.add("检测到自动签到失败，已开始首次打开补签…")
-                    if (msgs.isNotEmpty()) setStatus(msgs.joinToString("；"), Tone.INFO, 5000)
+                    if (msgs.isNotEmpty()) toast(msgs.joinToString("；"))
                 }
             } catch (e: Exception) {
-                runOnUiThread { setStatus("读取账号失败：${e.message}", Tone.ERROR) }
+                runOnUiThread { toast("读取账号失败：${e.message}") }
             }
         }.start()
     }
@@ -247,14 +250,11 @@ class MainActivity : ComponentActivity() {
     // ---------- 布局 ----------
 
     private fun buildUi(): View {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiKit.PageBg)
-        }
+        val root = FrameLayout(this).apply { setBackgroundColor(UiKit.PageBg) }
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(14), dp(20), dp(24))
+            setPadding(dp(20), dp(14), dp(20), dp(28))
         }
 
         // ===== 顶部标题区 =====
@@ -265,16 +265,17 @@ class MainActivity : ComponentActivity() {
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titleCol.addView(TextView(this).apply {
             text = "签到助手"
-            textSize = 24f
-            setTypeface(null, android.graphics.Typeface.BOLD)
+            textSize = 23f
+            setTypeface(null, Typeface.BOLD)
             setTextColor(UiKit.Ink)
             includeFontPadding = false
         })
         titleCol.addView(TextView(this).apply {
-            text = "Trae · WorkBuddy 每日自动签到"
-            textSize = 12.5f
+            text = "Trae · WorkBuddy 每日签到"
+            textSize = 12f
             setTextColor(UiKit.Sub)
-            setPadding(0, dp(4), 0, 0)
+            includeFontPadding = false
+            setPadding(0, dp(5), 0, 0)
         })
         topbar.addView(
             titleCol,
@@ -285,91 +286,93 @@ class MainActivity : ComponentActivity() {
         topbar.addView(TextView(this).apply {
             text = "${today.monthValue}月${today.dayOfMonth}日 · ${weekdays[today.dayOfWeek.value - 1]}"
             textSize = 11.5f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(UiKit.BlueDeep)
-            background = UiKit.shape(this@MainActivity, UiKit.BlueSoft, 99)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiKit.TraeDeep)
+            background = UiKit.shape(this@MainActivity, Color.WHITE, 99, 1, UiKit.Line)
+            setPadding(dp(11), dp(7), dp(11), dp(7))
             includeFontPadding = false
-        })
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(2) })
         content.addView(topbar)
 
-        // ===== 状态提示条 =====
-        statusBanner = LinearLayout(this).apply {
+        // ===== 平台分段切换 =====
+        traeTab = buildTab(isTrae = true)
+        wbTab = buildTab(isTrae = false)
+        val tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = UiKit.shape(this@MainActivity, UiKit.SegBg, 16)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        tabBar.addView(
+            traeTab.container,
+            LinearLayout.LayoutParams(0, dp(TAB_H), 1f)
+        )
+        tabBar.addView(
+            wbTab.container,
+            LinearLayout.LayoutParams(0, dp(TAB_H), 1f)
+        )
+        content.addView(tabBar, lpWrap(topMarginDp = 16))
+
+        // ===== 余额/额度主卡（内容每次渲染重建） =====
+        heroContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(17), dp(18), dp(17))
+        }
+        content.addView(heroContainer, lpWrap(topMarginDp = 14))
+
+        // ===== 账号列表标题 =====
+        val listHead = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(2), 0, dp(2), 0)
         }
-        statusText = TextView(this).apply {
-            textSize = 12.5f
-            setTextColor(UiKit.Sub)
+        listTitle = TextView(this).apply {
+            text = "Trae 账号"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiKit.Ink)
             includeFontPadding = false
         }
-        statusBanner.addView(
-            statusText,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        listHead.addView(listTitle)
+        listCount = TextView(this).apply {
+            text = "0"
+            textSize = 12f
+            setTextColor(UiKit.Faint)
+            includeFontPadding = false
+        }
+        listHead.addView(listCount, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = dp(6) })
+        listHead.addView(
+            View(this),
+            LinearLayout.LayoutParams(0, 1, 1f)
         )
-        content.addView(statusBanner, lpWrap(topMarginDp = 12))
-
-        // ===== 平台概览卡片 =====
-        val overview = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val (traeTileView, traeTv) = buildTile("T", "Trae")
-        val (wbTileView, wbTv) = buildTile("W", "WorkBuddy")
-        traeTile = traeTv
-        wbTile = wbTv
-        overview.addView(traeTileView, lpWeighted(0, 1f, endMarginDp = 5))
-        overview.addView(wbTileView, lpWeighted(0, 1f, startMarginDp = 5))
-        content.addView(overview, lpWrap(topMarginDp = 16))
-
-        // ===== 快捷操作 =====
-        val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        traeBtn = UiKit.button(this, "Trae 签到", UiKit.Btn.PRIMARY) {
-            runOnce(traeBtn, "Trae 签到", "trae_once", TraeWorker::class.java)
-        }
-        wbBtn = UiKit.button(this, "WorkBuddy 签到", UiKit.Btn.PRIMARY) {
-            runOnce(wbBtn, "WorkBuddy 签到", "wb_once", WorkBuddyWorker::class.java)
-        }
-        actionRow.addView(traeBtn, lpWeighted(BTN_H, 1f, endMarginDp = 5))
-        actionRow.addView(wbBtn, lpWeighted(BTN_H, 1f, startMarginDp = 5))
-        content.addView(actionRow, lpWrap(topMarginDp = 13))
-
-        queryBtn = UiKit.button(this, "查询积分", UiKit.Btn.SOFT) { queryCredits() }
-        content.addView(queryBtn, lpMatch(BTN_H_SOFT, topMarginDp = 8))
-
-        // ===== 平台分段切换 =====
-        val seg = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = UiKit.shape(this@MainActivity, UiKit.SegBg, 14)
-            setPadding(dp(3), dp(3), dp(3), dp(3))
-        }
-        traeTab = buildTab { showTrae = true; updateTabs() }
-        wbTab = buildTab { showTrae = false; updateTabs() }
-        seg.addView(traeTab, lpWeighted(44, 1f))
-        seg.addView(wbTab, lpWeighted(44, 1f))
-        content.addView(seg, lpWrap(topMarginDp = 15))
-
-        // ===== 账号列表（单平台最多显示 3 张，超出内部滚动） =====
-        traePanel = buildAccountPanel(isTrae = true)
-        wbPanel = buildAccountPanel(isTrae = false)
-        content.addView(traePanel, lpWrap(topMarginDp = 12))
-        content.addView(wbPanel, lpWrap(topMarginDp = 12))
-
-        // ===== 添加账号 =====
-        addToggle = TextView(this).apply {
-            text = "＋ 添加账号"
-            textSize = 13.5f
-            gravity = Gravity.CENTER
-            isSingleLine = true
+        addLink = TextView(this).apply {
+            text = "添加"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
             includeFontPadding = false
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(UiKit.BlueDeep)
-            background = UiKit.dashedShape(this@MainActivity, UiKit.PageBg, 15)
-            setOnClickListener { toggleImport() }
+            setPadding(dp(8), dp(6), dp(2), dp(6))
+            compoundDrawablePadding = dp(2)
+            setOnClickListener { openAddSheet(showTrae) }
         }
-        content.addView(addToggle, lpMatch(46, topMarginDp = 10))
+        listHead.addView(addLink)
+        content.addView(listHead, lpWrap(topMarginDp = 20))
 
-        importBox = buildImportBox()
-        content.addView(importBox, lpWrap(topMarginDp = 10))
+        // ===== 账号列表 =====
+        listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(listContainer, lpWrap(topMarginDp = 10))
+
+        // ===== 底部说明 =====
+        content.addView(TextView(this).apply {
+            text = "每天 08:00–08:50 自动签到\n失败自动重试 3 次，仍失败会发通知提醒"
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTextColor(UiKit.Faint)
+            setLineSpacing(dpf(3f), 1f)
+            includeFontPadding = false
+        }, lpWrap(topMarginDp = 16))
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -377,7 +380,35 @@ class MainActivity : ComponentActivity() {
         }
         root.addView(
             scroll,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+
+        // 应用内底部 Toast（比系统 Toast 更贴合页面配色）
+        toastView = TextView(this).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setLineSpacing(dpf(2f), 1f)
+            maxLines = 5
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = dp(330)
+            background = UiKit.shape(this@MainActivity, 0xF00F1829.toInt(), 15)
+            setPadding(dp(15), dp(10), dp(15), dp(10))
+            alpha = 0f
+            visibility = View.GONE
+        }
+        root.addView(
+            toastView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                leftMargin = dp(20)
+                rightMargin = dp(20)
+                bottomMargin = dp(26)
+            }
         )
 
         // targetSdk 35 强制 edge-to-edge，用 systemBars insets 给内容留出状态栏/导航栏空间
@@ -389,199 +420,31 @@ class MainActivity : ComponentActivity() {
         return root
     }
 
-    private fun buildTile(letter: String, name: String): Pair<View, TileViews> {
-        val tile = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = UiKit.shape(this@MainActivity, UiKit.Panel, 16, 1, UiKit.BlueLine)
-            setPadding(dp(13), dp(11), dp(13), dp(12))
-        }
-        val head = LinearLayout(this).apply {
+    private fun buildTab(isTrae: Boolean): TabViews {
+        val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        head.addView(TextView(this).apply {
-            text = letter
-            textSize = 10f
             gravity = Gravity.CENTER
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(android.graphics.Color.WHITE)
-            background = UiKit.shape(this@MainActivity, UiKit.Blue, 6)
-            includeFontPadding = false
-        }, LinearLayout.LayoutParams(dp(18), dp(18)))
-        head.addView(TextView(this).apply {
-            text = name
-            textSize = 12f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(UiKit.Sub)
-            setPadding(dp(7), 0, 0, 0)
-            includeFontPadding = false
-        })
-        tile.addView(head)
-
-        val countRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
-            setPadding(0, dp(7), 0, 0)
+            isClickable = true
+            setOnClickListener {
+                if (showTrae != isTrae) {
+                    showTrae = isTrae
+                    val snap = lastSnapshot
+                    if (snap != null) render(snap) else updateTabs()
+                }
+            }
         }
-        val countTv = TextView(this).apply {
-            text = "0"
-            textSize = 22f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(UiKit.Ink)
-            includeFontPadding = false
-        }
-        countRow.addView(countTv)
-        countRow.addView(TextView(this).apply {
-            text = "个账号"
-            textSize = 11.5f
-            setTextColor(UiKit.Sub)
-            setPadding(dp(4), 0, 0, dp(2))
-            includeFontPadding = false
-        })
-        tile.addView(countRow)
-
-        val statusTv = TextView(this).apply {
-            text = "未导入账号"
-            textSize = 11f
-            setTextColor(UiKit.Faint)
-            setPadding(0, dp(6), 0, 0)
+        val dot = View(this)
+        dot.background = UiKit.shape(this, Color.parseColor("#B6C0D2"), 99)
+        container.addView(dot, LinearLayout.LayoutParams(dp(7), dp(7)))
+        val label = TextView(this).apply {
+            text = if (isTrae) "Trae" else "WorkBuddy"
+            textSize = 13f
             includeFontPadding = false
             isSingleLine = true
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(6), 0, 0, 0)
         }
-        tile.addView(statusTv)
-        return tile to TileViews(countTv, statusTv)
-    }
-
-    private fun buildTab(onClick: () -> Unit): TextView = TextView(this).apply {
-        textSize = 13f
-        gravity = Gravity.CENTER
-        isSingleLine = true
-        includeFontPadding = false
-        setOnClickListener { onClick() }
-    }
-
-    private fun buildAccountPanel(isTrae: Boolean): LinearLayout {
-        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = true
-            addView(list)
-        }
-        val hint = TextView(this).apply {
-            textSize = 10.5f
-            gravity = Gravity.CENTER
-            setTextColor(UiKit.Faint)
-            setPadding(0, dp(6), 0, 0)
-            visibility = View.GONE
-            includeFontPadding = false
-        }
-        if (isTrae) {
-            traeList = list
-            traeScroll = scroll
-            traeListHint = hint
-        } else {
-            wbList = list
-            wbScroll = scroll
-            wbListHint = hint
-        }
-        panel.addView(scroll, lpWrap())
-        panel.addView(hint, lpWrap())
-        return panel
-    }
-
-    private var jsonBackupOpen = false
-
-    private fun buildImportBox(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        visibility = View.GONE
-        background = UiKit.shape(this@MainActivity, UiKit.PageBg, 16, 1, UiKit.Line)
-        setPadding(dp(14), dp(14), dp(14), dp(14))
-
-        addView(TextView(this@MainActivity).apply {
-            text = "添加账号"
-            textSize = 16f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(UiKit.Ink)
-            includeFontPadding = false
-        })
-        addView(TextView(this@MainActivity).apply {
-            text = "推荐直接用「浏览器独立授权」登录单个账号，每个号独立会话，不受电脑桌面端切换账号影响。"
-            textSize = 12f
-            setTextColor(UiKit.Sub)
-            setLineSpacing(dpf(3f), 1f)
-            setPadding(0, dp(5), 0, 0)
-        })
-        browserAuthBtn = UiKit.button(this@MainActivity, "浏览器授权添加 Trae 新账号", UiKit.Btn.PRIMARY) {
-            val isTrae = showTrae
-            if (importBox.visibility == View.VISIBLE) toggleImport()
-            if (isTrae) authFlow().startTrae(null) else authFlow().startWb(null)
-        }
-        addView(browserAuthBtn, lpMatch(BTN_H, topMarginDp = 12))
-
-        val backupBox = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-        val jsonToggleBtn = UiKit.button(
-            this@MainActivity, "备用方式：批量粘贴 JSON 导入（点击展开）", UiKit.Btn.OUTLINE, sizeSp = 12.5f,
-        ) { }
-        jsonToggleBtn.setOnClickListener {
-            jsonBackupOpen = !jsonBackupOpen
-            backupBox.visibility = if (jsonBackupOpen) View.VISIBLE else View.GONE
-            jsonToggleBtn.text = if (jsonBackupOpen) "备用方式：批量粘贴 JSON 导入（点击收起）" else "备用方式：批量粘贴 JSON 导入（点击展开）"
-        }
-        addView(jsonToggleBtn, lpMatch(BTN_H_SOFT, topMarginDp = 10))
-
-        backupBox.addView(TextView(this@MainActivity).apply {
-            text = "用于备份恢复或电脑批量授权结果。支持单账号 JSON 与 \"accounts\" 批量格式（同账号自动覆盖更新）。"
-            textSize = 11.5f
-            setTextColor(UiKit.Faint)
-            setPadding(0, dp(10), 0, 0)
-        })
-        this@MainActivity.tokenInput = EditText(this@MainActivity).apply {
-            hint = "粘贴 checkin_auth.json 全部内容"
-            textSize = 12.5f
-            gravity = Gravity.TOP or Gravity.START
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            setTextColor(UiKit.Ink)
-            setHintTextColor(UiKit.Faint)
-            background = UiKit.shape(this@MainActivity, UiKit.FieldBg, 14, 1, UiKit.Line)
-            setPadding(dp(12), dp(11), dp(12), dp(11))
-        }
-        backupBox.addView(tokenInput, lpMatch(112, topMarginDp = 8))
-        this@MainActivity.confirmImportBtn = UiKit.button(this@MainActivity, "导入 JSON 凭据", UiKit.Btn.SOFT) { addAccounts() }
-        backupBox.addView(confirmImportBtn, lpMatch(BTN_H, topMarginDp = 10))
-
-        deviceTokenToggle = TextView(this@MainActivity).apply {
-            textSize = 11.5f
-            setTextColor(UiKit.Sub)
-            setPadding(0, dp(12), 0, 0)
-            setOnClickListener { toggleDeviceTokenSetting() }
-        }
-        backupBox.addView(deviceTokenToggle)
-        addView(backupBox)
-        updateDeviceTokenToggleText()
-    }
-
-    private fun updateDeviceTokenToggleText() {
-        if (!::deviceTokenToggle.isInitialized) return
-        deviceTokenToggle.text = "读取开关状态…"
-        Thread {
-            val on = runBlocking { TokenStore(applicationContext).getWbSendDeviceToken() }
-            runOnUiThread {
-                deviceTokenToggle.text = "请求附带留档 X-Device-Token（可能过期，默认关）：${if (on) "开（点击关闭）" else "关（点击开启）"}"
-            }
-        }.start()
-    }
-
-    private fun toggleDeviceTokenSetting() {
-        Thread {
-            val store = TokenStore(applicationContext)
-            val next = runBlocking { !store.getWbSendDeviceToken() }
-            runBlocking { store.setWbSendDeviceToken(next) }
-            runOnUiThread { updateDeviceTokenToggleText() }
-        }.start()
+        container.addView(label)
+        return TabViews(container, dot, label)
     }
 
     // ---------- 布局参数 ----------
@@ -600,7 +463,11 @@ class MainActivity : ComponentActivity() {
         weight: Float = 1f,
         startMarginDp: Int = 0,
         endMarginDp: Int = 0,
-    ) = LinearLayout.LayoutParams(0, if (heightDp > 0) dp(heightDp) else ViewGroup.LayoutParams.WRAP_CONTENT, weight).apply {
+    ) = LinearLayout.LayoutParams(
+        0,
+        if (heightDp > 0) dp(heightDp) else ViewGroup.LayoutParams.WRAP_CONTENT,
+        weight
+    ).apply {
         marginStart = dp(startMarginDp)
         marginEnd = dp(endMarginDp)
     }
@@ -615,26 +482,23 @@ class MainActivity : ComponentActivity() {
         bottomMargin = dp(bottomMarginDp)
     }
 
-    // ---------- 状态条 ----------
+    private fun lpCard() = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+    ).apply { bottomMargin = dp(9) }
 
-    private fun setStatus(msg: String, tone: Tone = Tone.INFO, autoHideMs: Long = 0L) {
-        handler.removeCallbacksAndMessages(null)
-        if (msg.isEmpty()) {
-            statusBanner.visibility = View.GONE
-            return
-        }
-        val (bg, fg) = when (tone) {
-            Tone.INFO -> UiKit.BlueSoft to UiKit.BlueDeep
-            Tone.OK -> UiKit.OkSoft to UiKit.Ok
-            Tone.ERROR -> UiKit.DangerSoft to UiKit.Danger
-        }
-        statusBanner.background = UiKit.shape(this, bg, 12)
-        statusText.setTextColor(fg)
-        statusText.text = msg
-        statusBanner.visibility = View.VISIBLE
-        if (autoHideMs > 0) {
-            handler.postDelayed({ statusBanner.visibility = View.GONE }, autoHideMs)
-        }
+    // ---------- 状态提示（应用内 Toast） ----------
+
+    private fun toast(msg: String) {
+        val text = msg.trim()
+        if (text.isEmpty() || !::toastView.isInitialized) return
+        handler.removeCallbacks(hideToastRunnable)
+        toastView.animate().cancel()
+        toastView.text = text
+        toastView.alpha = 0f
+        toastView.visibility = View.VISIBLE
+        toastView.animate().alpha(1f).setDuration(150).start()
+        val stay = (2200L + text.length * 28L).coerceAtMost(6000L)
+        handler.postDelayed(hideToastRunnable, stay)
     }
 
     // ---------- 账号渲染 ----------
@@ -667,103 +531,275 @@ class MainActivity : ComponentActivity() {
                 val snapshot = runBlocking { loadSnapshot() }
                 runOnUiThread { render(snapshot) }
             } catch (e: Exception) {
-                runOnUiThread { setStatus("读取账号失败：${e.message}", Tone.ERROR) }
+                runOnUiThread { toast("读取账号失败：${e.message}") }
             }
         }.start()
     }
 
     private fun render(snapshot: Snapshot) {
-        val todayStr = cnToday().toString()
-        traeTile.count.text = snapshot.trae.size.toString()
-        wbTile.count.text = snapshot.wb.size.toString()
-        renderOverview(traeTile.status, snapshot.traeToday, snapshot.traePhase, snapshot.trae.count { it.needsReauthAttention() })
-        renderOverview(wbTile.status, snapshot.wbToday, snapshot.wbPhase, snapshot.wb.count { it.needsReauthAttention() })
+        lastSnapshot = snapshot
+        val today = cnToday()
+        val todayStr = today.toString()
+        val traeSum = CreditSummary.summarizeTrae(snapshot.trae, todayStr)
+        val wbSum = CreditSummary.summarizeWb(snapshot.wb, todayStr)
 
-        val traeCards = snapshot.trae.map { acc ->
-            val att = acc.needsReauthAttention()
-            accountCard(
-                platformLetter = "T",
-                display = acc.display(),
-                result = if (att) acc.authErrorMsg.ifBlank { acc.lastResult.ifBlank { "登录凭据需重新授权" } } else acc.lastResult,
-                checkedToday = if (acc.checkedInDate == todayStr) acc.checkedIn else null,
-                dotOverride = if (acc.isAutoSkipped()) UiKit.Danger else if (att) UiKit.Warn else null,
-                onManage = { showTraeManage(acc) },
-                onDelete = { confirmRemoveTrae(acc) },
-            )
-        }
-        renderList(traeScroll, traeList, traeCards, "还没有 Trae 账号\n点下方「添加账号」导入或浏览器授权", traeListHint)
+        // 页签：名称 + 已签比例 + 状态圆点
+        traeTab.label.text = if (snapshot.trae.isEmpty()) "Trae" else "Trae ${traeSum.signedCount}/${traeSum.totalCount}"
+        wbTab.label.text = if (snapshot.wb.isEmpty()) "WorkBuddy" else "WorkBuddy ${wbSum.signedCount}/${wbSum.totalCount}"
+        styleTab(traeTab, showTrae)
+        styleTab(wbTab, !showTrae)
+        traeTab.dot.background = UiKit.shape(this, tabDotColor(traeSum.signedCount, traeSum.totalCount, traeSum.reauthCount), 99)
+        wbTab.dot.background = UiKit.shape(this, tabDotColor(wbSum.signedCount, wbSum.totalCount, wbSum.reauthCount), 99)
 
-        val wbCards = snapshot.wb.map { acc ->
-            val att = acc.needsReauthAttention()
-            accountCard(
-                platformLetter = "W",
-                display = acc.display(),
-                result = if (att) acc.authErrorMsg.ifBlank { acc.lastResult.ifBlank { "登录凭据需重新授权" } } else acc.lastResult,
-                checkedToday = if (acc.checkedInDate == todayStr) acc.checkedIn else null,
-                dotOverride = if (acc.isAutoSkipped()) UiKit.Danger else if (att) UiKit.Warn else null,
-                onManage = { showWbManage(acc) },
-                onDelete = { confirmRemoveWb(acc) },
-            )
-        }
-        renderList(wbScroll, wbList, wbCards, "还没有 WorkBuddy 账号\n点下方「添加账号」导入或浏览器授权", wbListHint)
-
-        traeTab.text = if (snapshot.trae.isEmpty()) "Trae" else "Trae · ${snapshot.trae.size}"
-        wbTab.text = if (snapshot.wb.isEmpty()) "WorkBuddy" else "WorkBuddy · ${snapshot.wb.size}"
-        updateTabs()
+        renderHero(snapshot, today, traeSum, wbSum)
+        renderList(snapshot, todayStr)
     }
 
-    private fun renderOverview(view: TextView, summary: TodaySignSummary, phase: DailyPhase, reauthCount: Int) {
-        if (reauthCount > 0) {
-            view.text = "${reauthCount} 个账号需重新授权"
-            view.setTextColor(UiKit.Danger)
-            return
-        }
-        val state = OpenCatchupPolicy.overviewState(summary, phase)
-        val (label, color) = when (state) {
-            OverviewState.NO_ACCOUNTS -> "未导入账号" to UiKit.Faint
-            OverviewState.ALL_SIGNED -> "今日已全部签到" to UiKit.Ok
-            OverviewState.PARTIAL_SIGNED -> "今日已签到 ${summary.signed}/${summary.total}" to UiKit.BlueDeep
-            OverviewState.WAITING -> "待执行 · 08:00-08:50" to UiKit.Sub
-            OverviewState.RETRYING -> "重试中" to UiKit.Warn
-            OverviewState.FAILED -> "自动签到失败" to UiKit.Danger
-            OverviewState.SUCCESS -> "定时签到已完成" to UiKit.Ok
-            OverviewState.INCOMPLETE -> "未完成" to UiKit.Warn
-            OverviewState.UNSIGNED -> "今日未签到" to UiKit.Warn
-            OverviewState.NEED_QUERY -> "待查询签到状态" to UiKit.Sub
-        }
-        view.text = label
-        view.setTextColor(color)
+    private fun tabDotColor(signed: Int, total: Int, reauth: Int): Int = when {
+        reauth > 0 -> UiKit.Danger
+        total > 0 && signed == total -> UiKit.Ok
+        signed > 0 -> UiKit.DotWarn
+        else -> Color.parseColor("#B6C0D2")
     }
 
-    private fun renderList(
-        scroll: ScrollView,
-        list: LinearLayout,
-        cards: List<View>,
-        emptyMessage: String,
-        hint: TextView,
-    ) {
-        list.removeAllViews()
-        if (cards.isEmpty()) {
-            list.addView(emptyHint(emptyMessage))
+    private fun styleTab(tab: TabViews, active: Boolean) {
+        if (active) {
+            tab.container.background = UiKit.ripple(this, Color.WHITE, 12, rippleColor = 0x14000000)
+            tab.label.setTextColor(UiKit.Ink)
+            tab.label.setTypeface(null, Typeface.BOLD)
+            tab.container.elevation = dpf(1.5f)
         } else {
-            cards.forEach { card ->
-                card.minimumHeight = dp(CARD_H)
-                card.layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(CARD_GAP) }
-                list.addView(card)
+            tab.container.background = null
+            tab.label.setTextColor(UiKit.Sub)
+            tab.label.setTypeface(null, Typeface.NORMAL)
+            tab.container.elevation = 0f
+        }
+    }
+
+    private fun updateTabs() {
+        styleTab(traeTab, showTrae)
+        styleTab(wbTab, !showTrae)
+    }
+
+    // ---------- 主卡 ----------
+
+    private fun renderHero(
+        snapshot: Snapshot,
+        today: java.time.LocalDate,
+        traeSum: com.example.checkin.data.TraeCreditSummary,
+        wbSum: com.example.checkin.data.WbCreditSummary,
+    ) {
+        val isTrae = showTrae
+        val accent = UiKit.accent(isTrae)
+        val container = heroContainer
+        container.removeAllViews()
+        container.background = UiKit.gradient(this, accent.gradStart, accent.gradEnd, 24)
+
+        val available = if (isTrae) traeSum.availableCount else wbSum.availableCount
+        val reauth = if (isTrae) traeSum.reauthCount else wbSum.reauthCount
+        val todayCredit = if (isTrae) traeSum.todayCredit else wbSum.todayCredit
+        val updatedAt = if (isTrae) traeSum.updatedAt else wbSum.updatedAt
+        val phase = if (isTrae) snapshot.traePhase else snapshot.wbPhase
+        val todaySummary = if (isTrae) snapshot.traeToday else snapshot.wbToday
+
+        // 顶部：指标名 + 更新时间
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val labelText = if (isTrae) "Trae · 额度已用（$available 个账号合计）" else "WorkBuddy · 剩余积分合计"
+        topRow.addView(TextView(this).apply {
+            text = labelText
+            textSize = 12f
+            setTextColor(Color.argb(224, 255, 255, 255))
+            includeFontPadding = false
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topRow.addView(TextView(this).apply {
+            text = CreditSummary.formatUpdated(updatedAt, today)
+            textSize = 10.5f
+            setTextColor(Color.argb(168, 255, 255, 255))
+            includeFontPadding = false
+            fontFeatureSettings = "tnum"
+        })
+        container.addView(topRow)
+
+        // 大数字
+        val bigTv = TextView(this).apply {
+            textSize = 36f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            includeFontPadding = false
+            fontFeatureSettings = "tnum"
+        }
+        if (isTrae) {
+            if (traeSum.hasQuota) {
+                bigTv.text = heroValue(
+                    CreditSummary.formatNumber(traeSum.quotaUsed!!),
+                    " / " + CreditSummary.formatNumber(traeSum.quotaTotal!!),
+                    0.46f,
+                )
+            } else {
+                bigTv.text = heroValue("—", " 尚未查询", 0.35f)
+            }
+        } else {
+            if (wbSum.balanceTotal != null) {
+                bigTv.text = heroValue(CreditSummary.formatNumber(wbSum.balanceTotal), " 积分", 0.35f)
+            } else {
+                bigTv.text = heroValue("—", " 积分", 0.35f)
             }
         }
-        val lp = scroll.layoutParams
-        if (cards.size > MAX_VISIBLE_ACCOUNTS) {
-            lp.height = dp(84 * MAX_VISIBLE_ACCOUNTS + CARD_GAP * (MAX_VISIBLE_ACCOUNTS - 1))
-            scroll.layoutParams = lp
-            hint.text = "列表最多展示 3 个 · 共 ${cards.size} 个，上下滑动查看更多"
-            hint.visibility = View.VISIBLE
+        container.addView(bigTv, lpWrap(topMarginDp = 9))
+
+        // Trae 额度进度条
+        if (isTrae && traeSum.hasQuota) {
+            val pct = traeSum.quotaPercent
+            val track = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = UiKit.shape(this@MainActivity, Color.argb(56, 255, 255, 255), 99)
+            }
+            if (pct > 0) {
+                track.addView(View(this).apply {
+                    background = UiKit.shape(this@MainActivity, Color.WHITE, 99)
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, pct.toFloat()))
+            }
+            if (pct < 100) {
+                track.addView(View(this), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, (100 - pct).toFloat()))
+            }
+            container.addView(track, lpMatch(5, topMarginDp = 11))
+        }
+
+        // 信息 chips
+        val chips = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val creditText = if (isTrae) "今日已到账 +$todayCredit 积分" else "今日已到账 +$todayCredit"
+        chips.addView(heroChip(creditText, Color.WHITE, accent.deep))
+        val availText = "${available} 个可用账号" + if (reauth > 0) " · $reauth 个需重授" else ""
+        chips.addView(heroChip(availText, Color.argb(38, 255, 255, 255), Color.argb(232, 255, 255, 255)), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = dp(6) })
+        container.addView(chips, lpWrap(topMarginDp = 11))
+
+        // 当日任务阶段提示（待执行 / 重试中 / 失败 / 待查询等，避免与已签数量重复）
+        val state = OpenCatchupPolicy.overviewState(todaySummary, phase)
+        val phaseText = when (state) {
+            OverviewState.WAITING -> "待执行 08:00–08:50"
+            OverviewState.RETRYING -> "自动任务重试中"
+            OverviewState.FAILED -> "自动签到失败，请手动签到"
+            OverviewState.INCOMPLETE -> "自动任务未完成，可手动签到"
+            OverviewState.NEED_QUERY -> "待查询签到状态"
+            OverviewState.SUCCESS -> "定时任务已完成"
+            OverviewState.UNSIGNED -> "今日未签到，可手动签到"
+            else -> null
+        }
+        if (phaseText != null) {
+            val alert = state == OverviewState.FAILED || state == OverviewState.INCOMPLETE ||
+                state == OverviewState.UNSIGNED || state == OverviewState.RETRYING
+            val chip = if (alert) {
+                heroChip(phaseText, Color.parseColor("#FFF1D6"), Color.parseColor("#8A4B00"))
+            } else {
+                heroChip(phaseText, Color.argb(38, 255, 255, 255), Color.argb(222, 255, 255, 255))
+            }
+            container.addView(chip, lpWrap(topMarginDp = 6))
+        }
+
+        // 操作：立即签到 + 查询积分
+        val busySign = signing.contains(if (isTrae) "trae" else "wb")
+        val signBtn = TextView(this).apply {
+            text = if (busySign) "签到中…" else "立即签到"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(accent.deep)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            isSingleLine = true
+            background = UiKit.ripple(this@MainActivity, Color.WHITE, 14, rippleColor = 0x33000000)
+            isEnabled = !busySign && !querying
+            alpha = if (isEnabled) 1f else 0.78f
+            if (!busySign) {
+                setCompoundDrawables(UiKit.icon(this@MainActivity, R.drawable.ic_check, accent.deep, 16), null, null, null)
+                compoundDrawablePadding = dp(7)
+            }
+            setOnClickListener { runPlatformSign(isTrae) }
+        }
+        val queryBtn = TextView(this).apply {
+            text = if (querying) "查询中…" else "查询积分"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            isSingleLine = true
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x33FFFFFF),
+                UiKit.shape(this@MainActivity, Color.argb(34, 255, 255, 255), 14, 1, Color.argb(87, 255, 255, 255)),
+                null,
+            )
+            setPadding(dp(15), 0, dp(15), 0)
+            isEnabled = !querying
+            alpha = if (isEnabled) 1f else 0.75f
+            setCompoundDrawables(UiKit.icon(this@MainActivity, R.drawable.ic_refresh, Color.WHITE, 14), null, null, null)
+            compoundDrawablePadding = dp(6)
+            setOnClickListener { queryCredits() }
+        }
+        val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actionRow.addView(signBtn, lpWeighted(HERO_SIGN_H, 1f, endMarginDp = 9))
+        actionRow.addView(queryBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(HERO_SIGN_H)
+        ))
+        container.addView(actionRow, lpWrap(topMarginDp = 15))
+    }
+
+    private fun heroValue(big: String, small: String, smallScale: Float): CharSequence {
+        val ssb = SpannableStringBuilder()
+        ssb.append(big)
+        if (small.isNotEmpty()) {
+            val start = ssb.length
+            ssb.append(small)
+            ssb.setSpan(RelativeSizeSpan(smallScale), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            ssb.setSpan(ForegroundColorSpan(Color.argb(190, 255, 255, 255)), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return ssb
+    }
+
+    private fun heroChip(text: String, bg: Int, fg: Int): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 11f
+        setTypeface(null, Typeface.BOLD)
+        includeFontPadding = false
+        maxLines = 1
+        setTextColor(fg)
+        background = UiKit.shape(this@MainActivity, bg, 99)
+        setPadding(dp(9), dp(4), dp(9), dp(4))
+    }
+
+    // ---------- 账号列表 ----------
+
+    private fun renderList(snapshot: Snapshot, todayStr: String) {
+        val isTrae = showTrae
+        val accent = UiKit.accent(isTrae)
+        val accounts = if (isTrae) snapshot.trae else snapshot.wb
+        listTitle.text = if (isTrae) "Trae 账号" else "WorkBuddy 账号"
+        listCount.text = accounts.size.toString()
+        addLink.setTextColor(accent.deep)
+        addLink.setCompoundDrawables(UiKit.icon(this, R.drawable.ic_plus, accent.deep, 15), null, null, null)
+        addLink.contentDescription = "添加${accent.name}账号"
+        listContainer.removeAllViews()
+        if (accounts.isEmpty()) {
+            listContainer.addView(
+                emptyHint(
+                    if (isTrae) "还没有 Trae 账号\n点右上「＋ 添加」浏览器授权或粘贴 JSON"
+                    else "还没有 WorkBuddy 账号\n点右上「＋ 添加」浏览器授权或粘贴 JSON"
+                ),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+            return
+        }
+        if (isTrae) {
+            snapshot.trae.forEach { acc -> listContainer.addView(traeAccountCard(acc, todayStr), lpCard()) }
         } else {
-            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
-            scroll.layoutParams = lp
-            hint.visibility = View.GONE
+            snapshot.wb.forEach { acc -> listContainer.addView(wbAccountCard(acc, todayStr), lpCard()) }
         }
     }
 
@@ -773,139 +809,736 @@ class MainActivity : ComponentActivity() {
         gravity = Gravity.CENTER
         setTextColor(UiKit.Faint)
         setLineSpacing(dpf(3f), 1f)
-        setPadding(0, dp(22), 0, dp(22))
+        background = UiKit.shape(this@MainActivity, Color.WHITE, 18, 1, UiKit.Line)
+        setPadding(dp(16), dp(24), dp(16), dp(24))
+    }
+
+    private fun wbAccountCard(acc: WbAccount, todayStr: String): View {
+        val reauth = acc.needsReauthAttention()
+        val checkedToday = if (acc.checkedInDate == todayStr) acc.checkedIn else null
+        val sub = when {
+            reauth -> acc.authErrorMsg.ifBlank { "登录凭据需重新授权" }
+            acc.periodCredits != null -> "本期累计 ${CreditSummary.formatNumber(acc.periodCredits.toDouble())} 积分"
+            checkedToday == false -> "今日还未签到"
+            checkedToday == true -> "今日已签到"
+            else -> "待刷新签到状态"
+        }
+        return accountCard(
+            isTrae = false,
+            display = acc.display(),
+            signedToday = checkedToday,
+            reauth = reauth,
+            tagText = if (!reauth && checkedToday == false) "未签" else null,
+            sub = sub,
+            subRed = false,
+            valueText = acc.balance?.let { CreditSummary.formatNumber(it) } ?: "—",
+            valueLabel = "剩余积分",
+            onManage = { showWbManageSheet(acc) },
+            onReauth = { startReauthWb(acc) },
+        )
+    }
+
+    private fun traeAccountCard(acc: TraeAccount, todayStr: String): View {
+        val reauth = acc.needsReauthAttention()
+        val checkedToday = if (acc.checkedInDate == todayStr) acc.checkedIn else null
+        val credit = if (acc.creditDate == todayStr) acc.todayCredit else null
+        val sub = when {
+            reauth -> acc.authErrorMsg.ifBlank { "登录凭据需重新授权" }
+            checkedToday == true -> if (credit != null && credit > 0) "今日到账 +$credit 积分" else "今日已签到"
+            checkedToday == false -> "今日还未签到"
+            else -> "待刷新签到状态"
+        }
+        val quota = if (acc.quotaUsed != null && acc.quotaTotal != null) {
+            "${CreditSummary.formatNumber(acc.quotaUsed)} / ${CreditSummary.formatNumber(acc.quotaTotal)}"
+        } else "—"
+        return accountCard(
+            isTrae = true,
+            display = acc.display(),
+            signedToday = checkedToday,
+            reauth = reauth,
+            tagText = if (!reauth && checkedToday == false) "未签" else null,
+            sub = sub,
+            subRed = false,
+            valueText = quota,
+            valueLabel = "已用额度",
+            onManage = { showTraeManageSheet(acc) },
+            onReauth = { startReauthTrae(acc) },
+        )
     }
 
     private fun accountCard(
-        platformLetter: String,
+        isTrae: Boolean,
         display: AccountDisplay,
-        result: String,
-        checkedToday: Boolean?,
-        dotOverride: Int? = null,
+        signedToday: Boolean?,
+        reauth: Boolean,
+        tagText: String?,
+        sub: String,
+        subRed: Boolean,
+        valueText: String,
+        valueLabel: String,
         onManage: () -> Unit,
-        onDelete: () -> Unit,
+        onReauth: () -> Unit,
     ): View {
+        val accent = UiKit.accent(isTrae)
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = UiKit.shape(this@MainActivity, UiKit.PageBg, 15, 1, UiKit.Line)
-            setPadding(dp(11), dp(9), dp(10), dp(9))
+            background = if (reauth) {
+                UiKit.ripple(this@MainActivity, UiKit.DangerCard, 18, 1, UiKit.DangerCardLine, 0x14000000)
+            } else {
+                UiKit.ripple(this@MainActivity, Color.WHITE, 18, 1, UiKit.Line, 0x14000000)
+            }
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            isClickable = true
             setOnClickListener { onManage() }
         }
-        val avatar = TextView(this).apply {
-            text = platformLetter
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(UiKit.BlueDeep)
-            background = UiKit.shape(this@MainActivity, UiKit.BlueSoft, 11)
-            includeFontPadding = false
-        }
-        card.addView(avatar, LinearLayout.LayoutParams(dp(36), dp(36)))
 
+        // 头像 + 状态角标：已签 ✓ / 未签琥珀点 / 需重授 ! / 未知灰点
+        val avatarWrap = FrameLayout(this).apply { clipChildren = false }
+        val letter = TextView(this).apply {
+            text = accent.letter
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            includeFontPadding = false
+            if (reauth) {
+                setTextColor(UiKit.DangerInk)
+                background = UiKit.shape(this@MainActivity, Color.parseColor("#FEE7E5"), 13)
+            } else {
+                setTextColor(accent.deep)
+                background = UiKit.shape(this@MainActivity, accent.soft, 13)
+            }
+        }
+        avatarWrap.addView(letter, FrameLayout.LayoutParams(dp(40), dp(40)))
+        val badgeColor = when {
+            reauth -> UiKit.Danger
+            signedToday == true -> UiKit.Ok
+            signedToday == false -> UiKit.DotWarn
+            else -> Color.parseColor("#C3CCDC")
+        }
+        val badge = FrameLayout(this).apply {
+            background = UiKit.shape(this@MainActivity, badgeColor, 99, 2, Color.WHITE)
+        }
+        if (!reauth && signedToday == true) {
+            badge.addView(ImageView(this).apply {
+                setImageDrawable(UiKit.icon(this@MainActivity, R.drawable.ic_check, Color.WHITE, 9))
+                scaleType = ImageView.ScaleType.CENTER
+            }, FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER))
+        } else if (reauth) {
+            badge.addView(TextView(this).apply {
+                text = "!"
+                textSize = 9f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+            }, FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER))
+        }
+        badge.translationX = dpf(3f)
+        badge.translationY = dpf(3f)
+        avatarWrap.addView(
+            badge,
+            FrameLayout.LayoutParams(dp(17), dp(17), Gravity.END or Gravity.BOTTOM)
+        )
+        card.addView(avatarWrap, LinearLayout.LayoutParams(dp(40), dp(40)))
+
+        // 中间：昵称 + 尾号徽标 + 异常标签 / 副说明
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        titleRow.addView(TextView(this).apply {
+        val nameTv = TextView(this).apply {
             text = display.title
-            textSize = 14f
-            setTypeface(null, android.graphics.Typeface.BOLD)
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
             setTextColor(UiKit.Ink)
             isSingleLine = true
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            maxWidth = dp(84)
+        }
+        titleRow.addView(nameTv)
         if (display.hint.isNotBlank()) {
             titleRow.addView(TextView(this).apply {
                 text = display.hint
-                textSize = 10f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(UiKit.BlueDeep)
-                background = UiKit.shape(this@MainActivity, UiKit.BlueSoft, 99)
-                setPadding(dp(6), dp(2), dp(6), dp(2))
+                textSize = 10.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(if (reauth) UiKit.DangerInk else accent.deep)
+                background = UiKit.shape(
+                    this@MainActivity,
+                    if (reauth) Color.parseColor("#FDECEA") else accent.soft, 99
+                )
+                setPadding(dp(7), dp(2), dp(7), dp(2))
                 includeFontPadding = false
                 maxLines = 1
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginStart = dp(6) })
         }
+        val resolvedTag = if (reauth) "需重授" else tagText
+        if (!resolvedTag.isNullOrBlank()) {
+            titleRow.addView(TextView(this).apply {
+                text = resolvedTag
+                textSize = 10.5f
+                setTypeface(null, Typeface.BOLD)
+                includeFontPadding = false
+                maxLines = 1
+                setTextColor(if (reauth) UiKit.DangerInk else UiKit.WarnInk)
+                background = UiKit.shape(
+                    this@MainActivity,
+                    if (reauth) Color.parseColor("#FEE2E2") else UiKit.WarnSoft, 99
+                )
+                setPadding(dp(7), dp(2), dp(7), dp(2))
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(5) })
+        }
         body.addView(titleRow)
-
-        val resultRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
-            setPadding(0, dp(4), 0, 0)
-        }
-        val dotColor = dotOverride ?: when (checkedToday) {
-            true -> UiKit.Ok
-            false -> UiKit.Warn
-            null -> if (result.isBlank()) UiKit.Faint else UiKit.Blue
-        }
-        resultRow.addView(View(this).apply {
-            background = UiKit.shape(this@MainActivity, dotColor, 99)
-        }, LinearLayout.LayoutParams(dp(6), dp(6)).apply { topMargin = dp(5) })
-        resultRow.addView(TextView(this).apply {
-            text = result.ifBlank { "尚未签到" }
+        body.addView(TextView(this).apply {
+            text = sub
             textSize = 11.5f
-            setTextColor(if (dotOverride != null) dotColor else if (result.isBlank()) UiKit.Faint else UiKit.Sub)
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(if (reauth || subRed) UiKit.DangerInk else UiKit.Sub)
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
-            setPadding(dp(5), 0, 0, 0)
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        body.addView(resultRow)
-        card.addView(
-            body,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(10)
-                marginEnd = dp(6)
-            },
-        )
+            setPadding(0, dp(3), 0, 0)
+        })
+        card.addView(body, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(11)
+            marginEnd = dp(4)
+        })
 
-        val manageBtn = UiKit.button(
-            this, if (dotOverride != null) "重授" else "管理",
-            if (dotOverride != null) UiKit.Btn.DANGER else UiKit.Btn.SOFT, sizeSp = 11f,
-        ) { onManage() }
-        card.addView(manageBtn, LinearLayout.LayoutParams(dp(50), dp(40)).apply { marginEnd = dp(6) })
-
-        val deleteBtn = TextView(this).apply {
-            text = "删除"
-            textSize = 11f
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            background = UiKit.ripple(this@MainActivity, UiKit.DangerSoft, 9, rippleColor = 0x1FDC2626)
-            setTextColor(UiKit.Danger)
-            setOnClickListener { onDelete() }
+        // 右侧：该号余额/额度，或失效号直接给「重新授权」
+        if (reauth) {
+            val btn = TextView(this).apply {
+                text = "重新授权"
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(UiKit.DangerInk)
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                isSingleLine = true
+                background = UiKit.ripple(this@MainActivity, Color.WHITE, 11, 1, UiKit.DangerBtnLine, 0x1FDC2626)
+                setPadding(dp(12), 0, dp(12), 0)
+                setOnClickListener { onReauth() }
+            }
+            card.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)))
+        } else {
+            val side = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+            }
+            side.addView(TextView(this).apply {
+                text = valueText
+                textSize = 15.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(UiKit.Ink)
+                includeFontPadding = false
+                fontFeatureSettings = "tnum"
+                isSingleLine = true
+                gravity = Gravity.END
+            })
+            side.addView(TextView(this).apply {
+                text = valueLabel
+                textSize = 10.5f
+                setTextColor(UiKit.Faint)
+                includeFontPadding = false
+                gravity = Gravity.END
+                setPadding(0, dp(2), 0, 0)
+            })
+            card.addView(side, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(4) })
         }
-        card.addView(deleteBtn, LinearLayout.LayoutParams(dp(46), dp(40)))
         return card
     }
 
-    private fun updateTabs() {
-        styleTab(traeTab, showTrae)
-        styleTab(wbTab, !showTrae)
-        traePanel.visibility = if (showTrae) View.VISIBLE else View.GONE
-        wbPanel.visibility = if (!showTrae) View.VISIBLE else View.GONE
-        if (::browserAuthBtn.isInitialized) {
-            browserAuthBtn.text = if (showTrae) "浏览器授权添加 Trae 新账号" else "浏览器授权添加 WorkBuddy 新账号"
+    // ---------- 底部弹层 ----------
+
+    private fun sheetShell(build: (LinearLayout) -> Unit): LinearLayout {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(28))
+        }
+        col.addView(View(this).apply {
+            background = UiKit.shape(this@MainActivity, Color.parseColor("#D8DFEA"), 99)
+        }, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(4)
+            bottomMargin = dp(16)
+        })
+        build(col)
+        return col
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showBottomSheetDialog(dlg: Dialog, content: View) {
+        val wrap = FrameLayout(this).apply {
+            background = UiKit.topRoundedShape(this@MainActivity, Color.WHITE, 26)
+        }
+        wrap.addView(content)
+        dlg.setContentView(wrap)
+        dlg.show()
+        dlg.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.BOTTOM)
+            setDimAmount(0.45f)
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(wrap) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, 0, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
         }
     }
 
-    private fun styleTab(tab: TextView, active: Boolean) {
-        if (active) {
-            tab.background = UiKit.shape(this, android.graphics.Color.WHITE, 11)
-            tab.setTextColor(UiKit.BlueDeep)
-            tab.setTypeface(null, android.graphics.Typeface.BOLD)
-            tab.elevation = dpf(1f)
-        } else {
-            tab.background = null
-            tab.setTextColor(UiKit.Sub)
-            tab.setTypeface(null, android.graphics.Typeface.NORMAL)
-            tab.elevation = 0f
+    private fun sheetTitle(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 17f
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(UiKit.Ink)
+        includeFontPadding = false
+    }
+
+    private fun sheetDesc(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 12f
+        setTextColor(UiKit.Sub)
+        setLineSpacing(dpf(3f), 1f)
+        setPadding(0, dp(7), 0, dp(14))
+    }
+
+    private fun actionRow(
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        iconTint: Int,
+        titleColor: Int,
+        fill: Int,
+        iconBg: Int = Color.WHITE,
+        iconStroke: Int = UiKit.Line,
+        subtitleColor: Int = UiKit.Sub,
+        onClick: () -> Unit,
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiKit.ripple(this@MainActivity, fill, 15, rippleColor = 0x14000000)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            isClickable = true
+            setOnClickListener { onClick() }
         }
+        val icBox = FrameLayout(this).apply {
+            background = UiKit.shape(this@MainActivity, iconBg, 11, 1, iconStroke)
+        }
+        icBox.addView(ImageView(this).apply {
+            setImageDrawable(UiKit.icon(this@MainActivity, iconRes, iconTint, 17))
+            scaleType = ImageView.ScaleType.CENTER
+        }, FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER))
+        row.addView(icBox, LinearLayout.LayoutParams(dp(34), dp(34)))
+        val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textCol.addView(TextView(this).apply {
+            text = title
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(titleColor)
+            includeFontPadding = false
+        })
+        textCol.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 11.5f
+            setTextColor(subtitleColor)
+            includeFontPadding = false
+            setPadding(0, dp(2), 0, 0)
+        })
+        row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(12)
+        })
+        return row
+    }
+
+    private fun addActionRow(parent: LinearLayout, row: View, bottomMarginDp: Int = 7) {
+        parent.addView(row, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(bottomMarginDp) })
+    }
+
+    // ---------- 添加账号弹层 ----------
+
+    private fun openAddSheet(isTrae: Boolean) {
+        val accent = UiKit.accent(isTrae)
+        val dlg = Dialog(this)
+        val content = sheetShell { col ->
+            col.addView(sheetTitle("添加账号"))
+            col.addView(sheetDesc("推荐用浏览器独立授权：每个账号一条独立会话，切号不互顶。当前平台：${accent.name}"))
+
+            val authBtn = TextView(this).apply {
+                text = "浏览器授权添加 ${accent.name} 新账号"
+                textSize = 13.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                isSingleLine = true
+                background = UiKit.ripple(this@MainActivity, accent.main, 15, rippleColor = 0x33FFFFFF)
+                setCompoundDrawables(UiKit.icon(this@MainActivity, R.drawable.ic_external, Color.WHITE, 16), null, null, null)
+                compoundDrawablePadding = dp(8)
+                setOnClickListener {
+                    dlg.dismiss()
+                    if (isTrae) authFlow().startTrae(null) else authFlow().startWb(null)
+                }
+            }
+            col.addView(authBtn, lpMatch(48, topMarginDp = 0, bottomMarginDp = 4))
+
+            // 「粘贴 JSON 批量导入」折叠区
+            val jsonBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+            }
+            val chevron = ImageView(this).apply {
+                setImageDrawable(UiKit.icon(this@MainActivity, R.drawable.ic_chevron_right, UiKit.Faint, 16))
+                scaleType = ImageView.ScaleType.CENTER
+            }
+            val toggleRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(2), dp(13), dp(2), dp(13))
+                isClickable = true
+                setOnClickListener {
+                    val show = jsonBox.visibility == View.GONE
+                    jsonBox.visibility = if (show) View.VISIBLE else View.GONE
+                    chevron.animate().rotation(if (show) 90f else 0f).setDuration(160).start()
+                }
+            }
+            toggleRow.addView(ImageView(this).apply {
+                setImageDrawable(UiKit.icon(this@MainActivity, R.drawable.ic_doc, UiKit.Sub, 18))
+                scaleType = ImageView.ScaleType.CENTER
+            }, LinearLayout.LayoutParams(dp(18), dp(18)))
+            val toggleText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            toggleText.addView(TextView(this).apply {
+                text = "粘贴 JSON 批量导入"
+                textSize = 13.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(UiKit.Ink)
+                includeFontPadding = false
+            })
+            toggleText.addView(TextView(this).apply {
+                text = "备份恢复 / 电脑 run.cmd 批量授权结果"
+                textSize = 11.5f
+                setTextColor(UiKit.Sub)
+                includeFontPadding = false
+                setPadding(0, dp(2), 0, 0)
+            })
+            toggleRow.addView(toggleText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(11)
+            })
+            toggleRow.addView(chevron, LinearLayout.LayoutParams(dp(16), dp(16)))
+            col.addView(toggleRow)
+
+            val input = EditText(this).apply {
+                hint = "粘贴 checkin_auth.json 全部内容"
+                textSize = 12.5f
+                gravity = Gravity.TOP or Gravity.START
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                setTextColor(UiKit.Ink)
+                setHintTextColor(UiKit.Faint)
+                background = UiKit.shape(this@MainActivity, UiKit.FieldBg, 14, 1, UiKit.Line)
+                setPadding(dp(12), dp(11), dp(12), dp(11))
+            }
+            jsonBox.addView(input, lpMatch(96))
+            val importBtn = TextView(this).apply {
+                text = "导入凭据"
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(accent.deep)
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                isSingleLine = true
+                background = UiKit.ripple(this@MainActivity, accent.soft, 13, rippleColor = 0x14000000)
+            }
+            importBtn.setOnClickListener { addAccounts(dlg, input, importBtn) }
+            jsonBox.addView(importBtn, lpMatch(42, topMarginDp = 8))
+            col.addView(jsonBox)
+
+            col.addView(View(this).apply { setBackgroundColor(UiKit.Hair) }, lpMatch(1, topMarginDp = 8, bottomMarginDp = 4))
+
+            // X-Device-Token 留档开关
+            val switchRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(2), dp(10), dp(2), dp(2))
+            }
+            val switchText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            switchText.addView(TextView(this).apply {
+                text = "附带 X-Device-Token 留档"
+                textSize = 13.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(UiKit.Ink)
+                includeFontPadding = false
+            })
+            switchText.addView(TextView(this).apply {
+                text = "WorkBuddy 高级选项，留档 Token 可能过期，默认关"
+                textSize = 11.5f
+                setTextColor(UiKit.Sub)
+                includeFontPadding = false
+                setPadding(0, dp(2), 0, 0)
+            })
+            switchRow.addView(switchText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val sw = Switch(this).apply {
+                isEnabled = false
+                text = ""
+                showText = false
+                thumbTintList = ColorStateList.valueOf(Color.WHITE)
+                trackTintList = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(UiKit.Wb, Color.parseColor("#D9E0EC")),
+                )
+            }
+            switchRow.addView(sw, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(10) })
+            col.addView(switchRow)
+
+            // 异步读开关状态，读完后绑监听（避免初始化时误触发写库）
+            Thread {
+                val on = runBlocking { TokenStore(applicationContext).getWbSendDeviceToken() }
+                runOnUiThread {
+                    sw.isChecked = on
+                    sw.isEnabled = true
+                    sw.setOnCheckedChangeListener { _, checked ->
+                        Thread {
+                            runBlocking { TokenStore(applicationContext).setWbSendDeviceToken(checked) }
+                            runOnUiThread {
+                                toast(if (checked) "已开启 X-Device-Token 留档" else "已关闭 X-Device-Token 留档")
+                            }
+                        }.start()
+                    }
+                }
+            }.start()
+        }
+        showBottomSheetDialog(dlg, content)
+    }
+
+    // ---------- 管理弹层 ----------
+
+    private fun showTraeManageSheet(acc: TraeAccount) {
+        val accent = UiKit.TraeAccent
+        val todayStr = cnToday().toString()
+        val reauth = acc.needsReauthAttention()
+        val checkedToday = if (acc.checkedInDate == todayStr) acc.checkedIn else null
+        val status = when {
+            reauth -> "Trae · 登录会话已失效，需重新授权"
+            checkedToday == true -> "Trae · 今日已签到" + quotaSuffix(acc)
+            checkedToday == false -> "Trae · 今日未签到" + quotaSuffix(acc)
+            else -> "Trae · 待刷新签到状态" + quotaSuffix(acc)
+        }
+        showManageSheet(
+            isTrae = true,
+            display = acc.display(),
+            statusLine = status,
+            reauth = reauth,
+            accent = accent,
+            onSign = { runSingleTrae(acc.id) },
+            onReauth = { startReauthTrae(acc) },
+            diagBody = buildString {
+                append("账号：${acc.display().fullLabel}\n")
+                append("凭据来源：${acc.authSource}\n")
+                append("授权状态：${acc.authState}（错误码 ${acc.authErrorCode}）\n")
+                append("自动签到跳过：${if (acc.isAutoSkipped()) "是（死链隔离）" else "否"}\n")
+                append("设备号：${acc.device.ifBlank { "-" }}\n")
+                append("设备私钥已保存：${if (acc.devicePriv.isNotBlank()) "是" else "否（旧提取凭据，续期可能需重授补齐）"}\n")
+                append("最近结果：${acc.lastResult.ifBlank { "-" }}")
+            },
+            onDelete = { confirmRemoveTrae(acc) },
+        )
+    }
+
+    private fun quotaSuffix(acc: TraeAccount): String =
+        if (acc.quotaUsed != null && acc.quotaTotal != null) {
+            " · 已用额度 ${CreditSummary.formatNumber(acc.quotaUsed)} / ${CreditSummary.formatNumber(acc.quotaTotal)}"
+        } else ""
+
+    private fun showWbManageSheet(acc: WbAccount) {
+        val accent = UiKit.WbAccent
+        val todayStr = cnToday().toString()
+        val reauth = acc.needsReauthAttention()
+        val checkedToday = if (acc.checkedInDate == todayStr) acc.checkedIn else null
+        val balanceSuffix = acc.balance?.let { " · 剩余 ${CreditSummary.formatNumber(it)} 积分" } ?: ""
+        val status = when {
+            reauth -> "WorkBuddy · 登录会话已失效，需重新授权"
+            checkedToday == true -> "WorkBuddy · 今日已签到$balanceSuffix"
+            checkedToday == false -> "WorkBuddy · 今日未签到$balanceSuffix"
+            else -> "WorkBuddy · 待刷新签到状态$balanceSuffix"
+        }
+        showManageSheet(
+            isTrae = false,
+            display = acc.display(),
+            statusLine = status,
+            reauth = reauth,
+            accent = accent,
+            onSign = { runSingleWb(acc.id) },
+            onReauth = { startReauthWb(acc) },
+            diagBody = buildString {
+                append("账号：${acc.display().fullLabel}\n")
+                append("凭据来源：${acc.authSource}\n")
+                append("授权状态：${acc.authState}（错误码 ${acc.authErrorCode}）\n")
+                append("自动签到跳过：${if (acc.isAutoSkipped()) "是（死链隔离）" else "否"}\n")
+                append("最近结果：${acc.lastResult.ifBlank { "-" }}")
+            },
+            onDelete = { confirmRemoveWb(acc) },
+        )
+    }
+
+    private fun showManageSheet(
+        isTrae: Boolean,
+        display: AccountDisplay,
+        statusLine: String,
+        reauth: Boolean,
+        accent: UiKit.Accent,
+        onSign: () -> Unit,
+        onReauth: () -> Unit,
+        diagBody: String,
+        onDelete: () -> Unit,
+    ) {
+        val dlg = Dialog(this)
+        val content = sheetShell { col ->
+            // 头部：头像 + 昵称尾号 + 状态说明
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(2), 0, dp(2), dp(14))
+            }
+            head.addView(TextView(this).apply {
+                text = accent.letter
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setTypeface(null, Typeface.BOLD)
+                includeFontPadding = false
+                setTextColor(if (reauth) UiKit.DangerInk else accent.deep)
+                background = UiKit.shape(
+                    this@MainActivity,
+                    if (reauth) Color.parseColor("#FEE7E5") else accent.soft, 14
+                )
+            }, LinearLayout.LayoutParams(dp(44), dp(44)))
+            val headText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val nameRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            nameRow.addView(TextView(this).apply {
+                text = display.title
+                textSize = 16f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(UiKit.Ink)
+                includeFontPadding = false
+                isSingleLine = true
+            })
+            if (display.hint.isNotBlank()) {
+                nameRow.addView(TextView(this).apply {
+                    text = display.hint
+                    textSize = 10.5f
+                    setTypeface(null, Typeface.BOLD)
+                    includeFontPadding = false
+                    maxLines = 1
+                    setTextColor(if (reauth) UiKit.DangerInk else accent.deep)
+                    background = UiKit.shape(
+                        this@MainActivity,
+                        if (reauth) Color.parseColor("#FDECEA") else accent.soft, 99
+                    )
+                    setPadding(dp(7), dp(2), dp(7), dp(2))
+                }, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(6) })
+            }
+            headText.addView(nameRow)
+            headText.addView(TextView(this).apply {
+                text = statusLine
+                textSize = 11.5f
+                setTextColor(UiKit.Sub)
+                includeFontPadding = false
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(3), 0, 0)
+            })
+            head.addView(headText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(12)
+            })
+            col.addView(head)
+
+            val primaryFill = accent.soft
+            val primaryStroke = accent.line
+            if (reauth) {
+                addActionRow(col, actionRow(
+                    iconRes = R.drawable.ic_lock,
+                    title = "浏览器重新授权",
+                    subtitle = "换一条独立登录凭据，不影响其它账号",
+                    iconTint = accent.deep, titleColor = accent.deep,
+                    fill = primaryFill, iconStroke = primaryStroke,
+                    onClick = { dlg.dismiss(); onReauth() },
+                ))
+            } else {
+                addActionRow(col, actionRow(
+                    iconRes = R.drawable.ic_check,
+                    title = "单账号签到",
+                    subtitle = "立即执行并查看结果",
+                    iconTint = accent.deep, titleColor = accent.deep,
+                    fill = primaryFill, iconStroke = primaryStroke,
+                    onClick = { dlg.dismiss(); onSign() },
+                ))
+                addActionRow(col, actionRow(
+                    iconRes = R.drawable.ic_lock,
+                    title = "浏览器重新授权",
+                    subtitle = "换一条独立登录凭据，不影响其它账号",
+                    iconTint = UiKit.Sub, titleColor = UiKit.Ink,
+                    fill = UiKit.Panel,
+                    onClick = { dlg.dismiss(); onReauth() },
+                ))
+            }
+            addActionRow(col, actionRow(
+                iconRes = R.drawable.ic_doc,
+                title = "查看诊断摘要",
+                subtitle = "排查问题用，不含凭据原文",
+                iconTint = UiKit.Sub, titleColor = UiKit.Ink,
+                fill = UiKit.Panel,
+                onClick = { dlg.dismiss(); showDiagDialog(if (isTrae) "Trae 账号诊断摘要" else "WorkBuddy 账号诊断摘要", diagBody) },
+            ))
+            addActionRow(col, actionRow(
+                iconRes = R.drawable.ic_trash,
+                title = "删除账号",
+                subtitle = "只删本机凭据，不注销云端会话",
+                iconTint = UiKit.Danger, titleColor = UiKit.Danger,
+                fill = Color.TRANSPARENT,
+                iconBg = UiKit.DangerSoft, iconStroke = Color.parseColor("#F8E0DC"),
+                subtitleColor = Color.parseColor("#A15A55"),
+                onClick = { dlg.dismiss(); onDelete() },
+            ), bottomMarginDp = 0)
+        }
+        showBottomSheetDialog(dlg, content)
+    }
+
+    // ---------- 重新授权入口 ----------
+
+    private fun startReauthTrae(acc: TraeAccount) {
+        val keys = (acc.identityKeys + AccountIdentity.traeKeys(acc.access, acc.refresh)).distinct()
+        authFlow().startTrae(
+            AccountAuthFlow.ReauthTarget(
+                platform = "trae", accountId = acc.id, label = acc.display().fullLabel, identityKeys = keys,
+                traeDevice = acc.device, traeMachineId = acc.machineId,
+                traeDevicePub = acc.devicePub, traeDevicePriv = acc.devicePriv,
+            )
+        )
+    }
+
+    private fun startReauthWb(acc: WbAccount) {
+        val keys = (acc.identityKeys + AccountIdentity.wbKeys(acc.token)).distinct()
+        authFlow().startWb(
+            AccountAuthFlow.ReauthTarget(
+                platform = "wb", accountId = acc.id, label = acc.display().fullLabel, identityKeys = keys,
+            )
+        )
     }
 
     // ---------- 删除 ----------
@@ -924,30 +1557,65 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    // ---------- 导入 ----------
-
-    private fun toggleImport() {
-        val show = importBox.visibility == View.GONE
-        importBox.visibility = if (show) View.VISIBLE else View.GONE
-        addToggle.text = if (show) "－ 收起导入" else "＋ 添加账号"
-        if (show) tokenInput.requestFocus()
+    private fun confirmRemoveTrae(acc: TraeAccount) {
+        confirmRemoveCommon("Trae·${acc.display().fullLabel}") { removeTrae(acc.id) }
     }
+
+    private fun confirmRemoveWb(acc: WbAccount) {
+        confirmRemoveCommon("WorkBuddy·${acc.display().fullLabel}") { removeWbuddy(acc.id) }
+    }
+
+    private fun confirmRemoveCommon(label: String, onConfirm: () -> Unit) {
+        val dlg = Dialog(this)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.shape(this@MainActivity, Color.WHITE, 22)
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+        }
+        card.addView(TextView(this).apply {
+            text = "移除账号"
+            textSize = 17f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiKit.Ink)
+        })
+        card.addView(TextView(this).apply {
+            text = "确定从 App 移除「$label」吗？\n\n只删除手机本地保存的凭据，不会注销云端会话，不影响电脑客户端或其它设备。"
+            textSize = 13f
+            setTextColor(UiKit.Sub)
+            setLineSpacing(dpf(3f), 1f)
+            setPadding(0, dp(10), 0, dp(6))
+        })
+        card.addView(UiKit.button(this, "确认移除（仅删本地）", UiKit.Btn.DANGER) {
+            dlg.dismiss()
+            onConfirm()
+        }, lpMatch(44, topMarginDp = 10))
+        card.addView(UiKit.button(this, "取消", UiKit.Btn.OUTLINE) { dlg.dismiss() }, lpMatch(42, topMarginDp = 8))
+        dlg.setContentView(card)
+        dlg.show()
+        dlg.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setDimAmount(0.45f)
+        }
+    }
+
+    // ---------- 导入 ----------
 
     private fun outcomeLabel(outcome: ImportOutcome): String = when (outcome) {
         ImportOutcome.ADDED -> "已添加"
         ImportOutcome.UPDATED -> "已更新"
     }
 
-    private fun addAccounts() {
+    private fun addAccounts(dlg: Dialog, input: EditText, importBtn: TextView) {
         if (importing) return
-        val text = tokenInput.text.toString().trim()
+        val text = input.text.toString().trim()
         if (text.isEmpty()) {
-            setStatus("输入为空，请先粘贴 checkin_auth.json 的内容", Tone.ERROR)
+            toast("输入为空，请先粘贴 checkin_auth.json 的内容")
             return
         }
         importing = true
-        confirmImportBtn.isEnabled = false
-        confirmImportBtn.alpha = 0.6f
+        importBtn.isEnabled = false
+        importBtn.alpha = 0.6f
         Thread {
             try {
                 val parsed = AuthImportParser.parse(text)
@@ -985,26 +1653,27 @@ class MainActivity : ComponentActivity() {
                 }
                 runOnUiThread {
                     importing = false
-                    confirmImportBtn.isEnabled = true
-                    confirmImportBtn.alpha = 1f
+                    importBtn.isEnabled = true
+                    importBtn.alpha = 1f
                     if (results.isEmpty()) {
-                        setStatus(errors.joinToString("；").ifBlank { "JSON 中没有可导入的 trae_access / wb_token" }, Tone.ERROR)
+                        val msg = errors.joinToString("；").ifBlank { "JSON 中没有可导入的 Trae / WorkBuddy 凭据" }
+                        dlg.dismiss()
+                        showResultDialog("导入失败", listOf(msg))
                     } else {
-                        tokenInput.setText("")
-                        if (importBox.visibility == View.VISIBLE) toggleImport()
+                        input.setText("")
+                        dlg.dismiss()
                         val errSuffix = if (errors.isNotEmpty()) "；注意：" + errors.joinToString("；") else ""
-                        setStatus(results.joinToString("、") + "（同账号自动覆盖更新）" + errSuffix,
-                            if (errors.isEmpty()) Tone.OK else Tone.ERROR,
-                            autoHideMs = if (errors.isEmpty()) 6000 else 0)
+                        toast(results.joinToString("、") + "（同账号自动覆盖更新）" + errSuffix)
                         refreshAccountLists()
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     importing = false
-                    confirmImportBtn.isEnabled = true
-                    confirmImportBtn.alpha = 1f
-                    setStatus("解析失败：${e.message}", Tone.ERROR)
+                    importBtn.isEnabled = true
+                    importBtn.alpha = 1f
+                    dlg.dismiss()
+                    showResultDialog("导入失败", listOf("解析失败：${e.message}"))
                 }
             }
         }.start()
@@ -1012,16 +1681,19 @@ class MainActivity : ComponentActivity() {
 
     // ---------- 手动操作 ----------
 
-    private fun runOnce(
-        button: TextView,
-        label: String,
-        name: String,
-        worker: Class<out ListenableWorker>,
-    ) {
-        if (!button.isEnabled) return
-        button.isEnabled = false
-        button.alpha = 0.65f
-        button.text = "已提交…"
+    private fun runPlatformSign(isTrae: Boolean) {
+        val key = if (isTrae) "trae" else "wb"
+        if (key in signing || querying) return
+        val accounts = if (isTrae) lastSnapshot?.trae.orEmpty() else lastSnapshot?.wb.orEmpty()
+        if (accounts.isEmpty()) {
+            toast("还没有 ${if (isTrae) "Trae" else "WorkBuddy"} 账号，先添加一个吧")
+            openAddSheet(isTrae)
+            return
+        }
+        signing.add(key)
+        lastSnapshot?.let { render(it) }
+        val worker: Class<out ListenableWorker> = if (isTrae) TraeWorker::class.java else WorkBuddyWorker::class.java
+        val name = if (isTrae) "trae_once" else "wb_once"
         // 手动签到不加网络/电量约束（用户点了就是要现在试），并打上 manual 标记：
         // Worker 会把结果当场通知，不进入 10 分钟重试链。
         val request = OneTimeWorkRequest.Builder(worker)
@@ -1033,15 +1705,11 @@ class MainActivity : ComponentActivity() {
             )
             .build()
         WorkManager.getInstance(this).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, request)
-        setStatus("已提交签到任务，结果稍后通过通知播报", Tone.INFO, 4000)
-        var restored = false
+        toast("已提交${if (isTrae) " Trae" else " WorkBuddy"} 签到任务，结果稍后通过通知播报")
         WorkManager.getInstance(this).getWorkInfoByIdLiveData(request.id).observe(this) { info ->
             // 只在确认任务结束时恢复按钮：刚入队时 LiveData 可能先发 null，不能据此提前解禁
-            if (!restored && info != null && info.state.isFinished) {
-                restored = true
-                button.isEnabled = true
-                button.alpha = 1f
-                button.text = label
+            if (info != null && info.state.isFinished && signing.remove(key)) {
+                lastSnapshot?.let { render(it) }
                 refreshAccountLists()
             }
         }
@@ -1049,14 +1717,16 @@ class MainActivity : ComponentActivity() {
 
     private fun queryCredits() {
         if (querying) return
+        val snap = lastSnapshot
+        if (snap != null && snap.trae.isEmpty() && snap.wb.isEmpty()) {
+            toast("还没有账号，点「＋ 添加」先导入一个")
+            return
+        }
         querying = true
-        queryBtn.isEnabled = false
-        queryBtn.alpha = 0.65f
-        queryBtn.text = "查询中…"
-        setStatus("正在查询全部账号，请稍候…", Tone.INFO)
+        lastSnapshot?.let { render(it) }
         Thread {
             val lines = mutableListOf<String>()
-            var snapshot: Snapshot? = null
+            var fresh: Snapshot? = null
             try {
                 runBlocking {
                     val store = TokenStore(applicationContext)
@@ -1064,9 +1734,10 @@ class MainActivity : ComponentActivity() {
                     val wbService = WbAuthService(store)
 
                     val traeAccounts = store.getTraeAccounts()
-                    if (traeAccounts.isEmpty()) lines.add("Trae：未导入 Token")
                     traeAccounts.forEach { acc ->
                         if (acc.access.isBlank() || AccountIdentity.isLegacyInvalidToken(acc.access)) return@forEach
+                        // 确认死链（12153/过期）不查，卡片已显示「需重授」；NEEDS_REAUTH 仍尝试一次以便恢复
+                        if (acc.isAutoSkipped()) return@forEach
                         try {
                             lines.add(traeService.queryStatusLine(acc))
                         } catch (e: Exception) {
@@ -1075,11 +1746,11 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val wbAccounts = store.getWbAccounts()
-                    if (wbAccounts.isEmpty()) lines.add("WorkBuddy：未导入 Token")
                     wbAccounts.forEach { acc ->
                         if (acc.token.isBlank() || acc.domain.isBlank() ||
                             AccountIdentity.isLegacyInvalidToken(acc.token)
                         ) return@forEach
+                        if (acc.isAutoSkipped()) return@forEach
                         try {
                             // 查询与手动/定时签到共用同一把全局互斥锁，锁内读取最新凭据
                             val line = WbCheckinGate.mutex.withLock { wbService.queryStatusLine(acc) }
@@ -1088,228 +1759,120 @@ class MainActivity : ComponentActivity() {
                             lines.add("WorkBuddy·${acc.display().fullLabel}：查询失败 ${e.message}")
                         }
                     }
-                    snapshot = loadSnapshot()
+                    fresh = loadSnapshot()
                 }
                 runOnUiThread {
                     querying = false
-                    queryBtn.isEnabled = true
-                    queryBtn.alpha = 1f
-                    queryBtn.text = "查询积分"
-                    setStatus("")
-                    snapshot?.let { render(it) }
-                    showResultDialog("查询结果", lines)
+                    val newSnap = fresh
+                    if (newSnap != null) {
+                        render(newSnap)
+                    } else {
+                        refreshAccountLists()
+                    }
+                    val stateSnap = newSnap ?: lastSnapshot
+                    val issue = lines.any {
+                        it.contains("失败") || it.contains("需重新授权") || it.contains("鉴权失效") ||
+                            it.contains("被拒") || it.contains("未完成") || it.contains("已失效")
+                    }
+                    if (issue) {
+                        // 正常全部成功只弹一句 Toast；有异常才弹详情供排查
+                        showResultDialog("查询结果（部分账号需处理）", lines)
+                    } else if (stateSnap != null) {
+                        toast(buildQueryToast(stateSnap))
+                    } else {
+                        toast("查询完成")
+                    }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     querying = false
-                    queryBtn.isEnabled = true
-                    queryBtn.alpha = 1f
-                    queryBtn.text = "查询积分"
-                    setStatus("查询失败：${e.message}", Tone.ERROR)
-                    refreshAccountLists()
+                    lastSnapshot?.let { render(it) }
+                    showResultDialog("查询失败", listOf(e.message ?: "未知错误"))
                 }
             }
         }.start()
     }
 
-    // ---------- 卡片管理：单账号签到 / 重授权 / 诊断 ----------
-
-    private fun showTraeManage(acc: TraeAccount) {
-        val actions = listOf(
-            Triple("单账号签到（立即执行并查看结果）", UiKit.Btn.PRIMARY) {
-                runSingleTrae(acc.id)
-            },
-            Triple("浏览器重新授权（获取独立登录凭据）", UiKit.Btn.SOFT) {
-                val keys = (acc.identityKeys + AccountIdentity.traeKeys(acc.access, acc.refresh)).distinct()
-                authFlow().startTrae(
-                    AccountAuthFlow.ReauthTarget(
-                        platform = "trae", accountId = acc.id, label = acc.display().fullLabel, identityKeys = keys,
-                        traeDevice = acc.device, traeMachineId = acc.machineId,
-                        traeDevicePub = acc.devicePub, traeDevicePriv = acc.devicePriv,
-                    )
-                )
-            },
-            Triple("查看状态与复制诊断摘要", UiKit.Btn.OUTLINE) {
-                val body = buildString {
-                    append("账号：${acc.display().fullLabel}\n")
-                    append("凭据来源：${acc.authSource}\n")
-                    append("授权状态：${acc.authState}（错误码 ${acc.authErrorCode}）\n")
-                    append("自动签到跳过：${if (acc.isAutoSkipped()) "是（死链隔离）" else "否"}\n")
-                    append("设备号：${acc.device.ifBlank { "-" }}\n")
-                    append("设备私钥已保存：${if (acc.devicePriv.isNotBlank()) "是" else "否（旧提取凭据，续期可能需重授补齐）"}\n")
-                    append("最近结果：${acc.lastResult.ifBlank { "-" }}")
-                }
-                showDiagDialog("Trae 账号诊断摘要", body)
-            },
-            Triple("删除账号（仅删本机凭据）", UiKit.Btn.DANGER) {
-                confirmRemoveTrae(acc)
-            },
-        )
-        showManageSheet(acc.display().fullLabel, actions)
-    }
-
-    private fun showWbManage(acc: WbAccount) {
-        val actions = listOf(
-            Triple("单账号签到（立即执行并查看结果）", UiKit.Btn.PRIMARY) {
-                runSingleWb(acc.id)
-            },
-            Triple("浏览器重新授权（获取独立登录凭据）", UiKit.Btn.SOFT) {
-                val keys = (acc.identityKeys + AccountIdentity.wbKeys(acc.token)).distinct()
-                authFlow().startWb(
-                    AccountAuthFlow.ReauthTarget(
-                        platform = "wb", accountId = acc.id, label = acc.display().fullLabel, identityKeys = keys,
-                    )
-                )
-            },
-            Triple("查看状态与复制诊断摘要", UiKit.Btn.OUTLINE) {
-                val body = buildString {
-                    append("账号：${acc.display().fullLabel}\n")
-                    append("凭据来源：${acc.authSource}\n")
-                    append("授权状态：${acc.authState}（错误码 ${acc.authErrorCode}）\n")
-                    append("自动签到跳过：${if (acc.isAutoSkipped()) "是（死链隔离）" else "否"}\n")
-                    append("最近结果：${acc.lastResult.ifBlank { "-" }}")
-                }
-                showDiagDialog("WorkBuddy 账号诊断摘要", body)
-            },
-            Triple("删除账号（仅删本机凭据）", UiKit.Btn.DANGER) {
-                confirmRemoveWb(acc)
-            },
-        )
-        showManageSheet(acc.display().fullLabel, actions)
-    }
-
-    private fun showManageSheet(title: String, items: List<Triple<String, UiKit.Btn, () -> Unit>>) {
-        val dlg = Dialog(this)
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = UiKit.shape(this@MainActivity, UiKit.PageBg, 22)
-            setPadding(dp(18), dp(16), dp(18), dp(14))
+    private fun buildQueryToast(snapshot: Snapshot): String {
+        val todayStr = cnToday().toString()
+        val wbSum = CreditSummary.summarizeWb(snapshot.wb, todayStr)
+        val traeSum = CreditSummary.summarizeTrae(snapshot.trae, todayStr)
+        val bits = mutableListOf<String>()
+        if (snapshot.wb.isNotEmpty()) {
+            bits.add(wbSum.balanceTotal?.let { "WorkBuddy 剩余 ${CreditSummary.formatNumber(it)}" } ?: "WorkBuddy 余额未查到")
         }
-        content.addView(TextView(this).apply {
-            text = title
-            textSize = 16f
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(UiKit.Ink)
-            setPadding(0, 0, 0, dp(10))
-        })
-        items.forEach { (label, kind, action) ->
-            content.addView(UiKit.button(this, label, kind, sizeSp = 13f) {
-                dlg.dismiss()
-                action()
-            }, lpMatch(44, 6))
+        if (snapshot.trae.isNotEmpty()) {
+            val used = traeSum.quotaUsed
+            val total = traeSum.quotaTotal
+            bits.add(
+                if (used != null && total != null) {
+                    "Trae 已用 ${CreditSummary.formatNumber(used)}/${CreditSummary.formatNumber(total)}"
+                } else "Trae 额度未查到"
+            )
         }
-        dlg.setContentView(content)
-        dlg.show()
-        dlg.window?.apply {
-            setBackgroundDrawableResource(android.R.color.transparent)
-            setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
-            setDimAmount(0.42f)
-        }
-    }
-
-    private fun showDiagDialog(title: String, body: String) {
-        val lines = listOf(body)
-        showResultDialog(title, lines)
+        return if (bits.isEmpty()) "没有可查询的账号" else "积分已更新 · " + bits.joinToString(" · ")
     }
 
     private fun runSingleTrae(id: String) {
         if (!singleRunning.add("t$id")) {
-            setStatus("该账号正在签到中，请稍候…", Tone.INFO)
+            toast("该账号正在签到中，请稍候…")
             return
         }
-        setStatus("正在对单个 Trae 账号执行签到…", Tone.INFO)
         lifecycleScope.launch {
-            val text = withContext(Dispatchers.IO) {
+            val (ok, text) = withContext(Dispatchers.IO) {
                 try {
                     val store = TokenStore(applicationContext)
                     val fresh = store.getTraeAccounts().firstOrNull { it.id == id }
-                        ?: return@withContext "该账号已被删除"
+                        ?: return@withContext false to "该账号已被删除"
                     val (latest, res) = TraeAuthService.signInOne(
                         store, TraeAuthService(store), fresh, manual = true, attempt = 1,
                     )
                     store.patchTraeAccount(latest.id) { cur -> cur.withAttempt(res, cnToday().toString()) }
-                    "${latest.display().fullLabel}\n\n${res.message}"
+                    val success = res.outcome == CheckinOutcome.OK
+                    success to if (success) "${latest.display().fullLabel} 签到完成：${res.message}"
+                    else "${latest.display().fullLabel} 签到未完成：${res.message}"
                 } catch (e: Exception) {
-                    "签到异常：${e.message}"
+                    false to "签到异常：${e.message}"
                 }
             }
             singleRunning.remove("t$id")
             refreshAccountLists()
-            setStatus("")
-            showResultDialog("Trae 单账号签到结果", listOf(text))
+            if (ok) toast(text) else showResultDialog("Trae 单账号签到结果", listOf(text))
         }
     }
 
     private fun runSingleWb(id: String) {
         if (!singleRunning.add("w$id")) {
-            setStatus("该账号正在签到中，请稍候…", Tone.INFO)
+            toast("该账号正在签到中，请稍候…")
             return
         }
-        setStatus("正在对单个 WorkBuddy 账号执行签到…", Tone.INFO)
         lifecycleScope.launch {
-            val text = withContext(Dispatchers.IO) {
+            val (ok, text) = withContext(Dispatchers.IO) {
                 try {
                     val store = TokenStore(applicationContext)
                     WbCheckinGate.mutex.withLock {
                         val fresh = store.getWbAccounts().firstOrNull { it.id == id }
-                            ?: return@withLock "该账号已被删除"
+                            ?: return@withLock false to "该账号已被删除"
                         val (latest, res) = WbAuthService.signInOne(store, WbAuthService(store), fresh)
                         store.patchWbAccount(latest.id) { cur -> cur.withAttempt(res, cnToday().toString()) }
-                        "${latest.display().fullLabel}\n\n${res.message}"
+                        val success = res.outcome == CheckinOutcome.OK
+                        success to if (success) "${latest.display().fullLabel} 签到完成：${res.message}"
+                        else "${latest.display().fullLabel} 签到未完成：${res.message}"
                     }
                 } catch (e: Exception) {
-                    "签到异常：${e.message}"
+                    false to "签到异常：${e.message}"
                 }
             }
             singleRunning.remove("w$id")
             refreshAccountLists()
-            setStatus("")
-            showResultDialog("WorkBuddy 单账号签到结果", listOf(text))
+            if (ok) toast(text) else showResultDialog("WorkBuddy 单账号签到结果", listOf(text))
         }
     }
 
-    private fun confirmRemoveTrae(acc: TraeAccount) {
-        confirmRemoveCommon("Trae·${acc.display().fullLabel}") { removeTrae(acc.id) }
-    }
+    // ---------- 结果 / 诊断弹窗 ----------
 
-    private fun confirmRemoveWb(acc: WbAccount) {
-        confirmRemoveCommon("WorkBuddy·${acc.display().fullLabel}") { removeWbuddy(acc.id) }
-    }
-
-    private fun confirmRemoveCommon(label: String, onConfirm: () -> Unit) {
-        val dlg = Dialog(this)
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = UiKit.shape(this@MainActivity, UiKit.PageBg, 22)
-            setPadding(dp(20), dp(18), dp(20), dp(16))
-        }
-        card.addView(TextView(this).apply {
-            text = "移除账号"
-            textSize = 17f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(UiKit.Ink)
-        })
-        card.addView(TextView(this).apply {
-            text = "确定从 App 移除「$label」吗？\n\n只删除手机本地保存的凭据，不会注销云端会话，不影响电脑客户端或其它设备。"
-            textSize = 13f
-            setTextColor(UiKit.Sub)
-            setLineSpacing(dpf(3f), 1f)
-            setPadding(0, dp(10), 0, dp(6))
-        })
-        card.addView(UiKit.button(this, "确认移除（仅删本地）", UiKit.Btn.DANGER) {
-            dlg.dismiss()
-            onConfirm()
-        }, lpMatch(44, 10))
-        card.addView(UiKit.button(this, "取消", UiKit.Btn.OUTLINE) { dlg.dismiss() }, lpMatch(42, 8))
-        dlg.setContentView(card)
-        dlg.show()
-        dlg.window?.apply {
-            setBackgroundDrawableResource(android.R.color.transparent)
-            setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
-            setDimAmount(0.45f)
-        }
+    private fun showDiagDialog(title: String, body: String) {
+        showResultDialog(title, listOf(body))
     }
 
     private fun showResultDialog(title: String, lines: List<String>) {
@@ -1321,13 +1884,13 @@ class MainActivity : ComponentActivity() {
         val dlg = Dialog(this)
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = UiKit.shape(this@MainActivity, UiKit.PageBg, 22)
+            background = UiKit.shape(this@MainActivity, Color.WHITE, 22)
             setPadding(cardPaddingH, dp(18), cardPaddingH, dp(16))
         }
         card.addView(TextView(this).apply {
             text = title
             textSize = 17f
-            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTypeface(null, Typeface.BOLD)
             setTextColor(UiKit.Ink)
             includeFontPadding = false
         })
@@ -1354,7 +1917,7 @@ class MainActivity : ComponentActivity() {
         card.addView(scroll)
 
         val closeBtn = UiKit.button(this, "关闭", UiKit.Btn.SOFT) { dlg.dismiss() }
-        card.addView(closeBtn, lpMatch(BTN_H_SUB, topMarginDp = 16))
+        card.addView(closeBtn, lpMatch(44, topMarginDp = 16))
 
         dlg.setContentView(card)
         dlg.setCanceledOnTouchOutside(true)

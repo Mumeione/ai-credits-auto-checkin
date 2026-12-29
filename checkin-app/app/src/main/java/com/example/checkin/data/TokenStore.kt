@@ -30,6 +30,14 @@ data class TraeAccount(
     val checkedInDate: String = "",
     /** 与 [checkedInDate] 对应的确认结果：true 已签到 / false 未签到 / null 未知。 */
     val checkedIn: Boolean? = null,
+    /** 最近一次成功刷新额度/签到积分的时间（毫秒）；0 表示从未查到过。 */
+    val creditAt: Long = 0L,
+    /** 今日签到到账积分（与 [creditDate] 同一天才有效）；未知为 null。 */
+    val todayCredit: Int? = null,
+    val creditDate: String = "",
+    /** 额度已用 / 总额（来自 usage_summary）；未查到为 null。 */
+    val quotaUsed: Double? = null,
+    val quotaTotal: Double? = null,
     val machineId: String = "",
     val devicePub: String = "",
     val devicePriv: String = "",
@@ -69,6 +77,15 @@ data class WbAccount(
     val checkedInDate: String = "",
     /** 与 [checkedInDate] 对应的确认结果：true 已签到 / false 未签到 / null 未知。 */
     val checkedIn: Boolean? = null,
+    /** 最近一次成功刷新余额/签到积分的时间（毫秒）；0 表示从未查到过。 */
+    val creditAt: Long = 0L,
+    /** 今日签到到账积分（与 [creditDate] 同一天才有效）；未知为 null。 */
+    val todayCredit: Int? = null,
+    val creditDate: String = "",
+    /** 剩余积分（WorkBuddy 余额接口 TotalCredits）；未查到为 null。 */
+    val balance: Double? = null,
+    /** 本期累计签到积分（checkin-activity-status 的 total_credits）；未查到为 null。 */
+    val periodCredits: Int? = null,
     val enterpriseId: String = "",
     val deviceToken: String = "",
     val deviceTokenAt: Long = 0L,
@@ -184,6 +201,15 @@ class TokenStore(private val context: Context) {
     private fun readCheckedIn(o: JSONObject): Boolean? =
         if (o.has("checked_in") && !o.isNull("checked_in")) o.optBoolean("checked_in") else null
 
+    private fun readIntOrNull(o: JSONObject, key: String): Int? =
+        if (o.has(key) && !o.isNull(key)) o.optInt(key) else null
+
+    private fun readDoubleOrNull(o: JSONObject, key: String): Double? =
+        if (o.has(key) && !o.isNull(key)) o.optDouble(key).takeIf { !it.isNaN() } else null
+
+    private fun putOrNull(obj: JSONObject, key: String, value: Any?): JSONObject =
+        obj.put(key, value ?: JSONObject.NULL)
+
     private fun putCheckedIn(obj: JSONObject, date: String, state: Boolean?): JSONObject {
         obj.put("checked_in_date", date)
         obj.put("checked_in", if (state == null) JSONObject.NULL else state)
@@ -222,6 +248,11 @@ class TokenStore(private val context: Context) {
                 identityKeys = parseKeys(o),
                 checkedInDate = o.optString("checked_in_date"),
                 checkedIn = readCheckedIn(o),
+                creditAt = o.optLong("credit_at", 0L),
+                todayCredit = readIntOrNull(o, "today_credit"),
+                creditDate = o.optString("credit_date"),
+                quotaUsed = readDoubleOrNull(o, "quota_used"),
+                quotaTotal = readDoubleOrNull(o, "quota_total"),
                 machineId = o.optString("machine_id"),
                 devicePub = o.optString("device_pub"),
                 devicePriv = o.optString("device_priv"),
@@ -374,7 +405,13 @@ class TokenStore(private val context: Context) {
                         .put("platform_code", a.platformCode).put("client_id", a.clientId)
                         .put("app_version", a.appVersion).put("auth_source", a.authSource)
                         .put("auth_state", a.authState).put("auth_error_code", a.authErrorCode)
-                        .put("auth_error_msg", a.authErrorMsg).put("last_auth_change_at", a.lastAuthChangeAt),
+                        .put("auth_error_msg", a.authErrorMsg).put("last_auth_change_at", a.lastAuthChangeAt)
+                        .put("credit_at", a.creditAt).put("credit_date", a.creditDate)
+                        .also {
+                            putOrNull(it, "today_credit", a.todayCredit)
+                            putOrNull(it, "quota_used", a.quotaUsed)
+                            putOrNull(it, "quota_total", a.quotaTotal)
+                        },
                     a.checkedInDate,
                     a.checkedIn,
                 )
@@ -413,6 +450,7 @@ class TokenStore(private val context: Context) {
             dup.checkedInDate < keep.checkedInDate -> keep
             else -> if (dup.checkedIn != null) dup else keep
         }
+        val statsSource = if (dup.creditAt >= keep.creditAt) dup else keep
         return keep.copy(
             access = keep.access.ifBlank { dup.access },
             refresh = keep.refresh.ifBlank { dup.refresh },
@@ -424,6 +462,11 @@ class TokenStore(private val context: Context) {
             identityKeys = (traeKeysOf(keep) + dupKeys).distinct(),
             checkedInDate = daySource.checkedInDate,
             checkedIn = daySource.checkedIn,
+            creditAt = statsSource.creditAt,
+            todayCredit = statsSource.todayCredit,
+            creditDate = statsSource.creditDate,
+            quotaUsed = statsSource.quotaUsed,
+            quotaTotal = statsSource.quotaTotal,
         )
     }
 
@@ -447,6 +490,11 @@ class TokenStore(private val context: Context) {
                 identityKeys = parseKeys(o),
                 checkedInDate = o.optString("checked_in_date"),
                 checkedIn = readCheckedIn(o),
+                creditAt = o.optLong("credit_at", 0L),
+                todayCredit = readIntOrNull(o, "today_credit"),
+                creditDate = o.optString("credit_date"),
+                balance = readDoubleOrNull(o, "balance"),
+                periodCredits = readIntOrNull(o, "period_credits"),
                 enterpriseId = o.optString("enterprise_id"),
                 deviceToken = o.optString("device_token"),
                 deviceTokenAt = o.optLong("device_token_at", 0L),
@@ -579,7 +627,13 @@ class TokenStore(private val context: Context) {
                         .put("device_token", a.deviceToken).put("device_token_at", a.deviceTokenAt)
                         .put("auth_source", a.authSource)
                         .put("auth_state", a.authState).put("auth_error_code", a.authErrorCode)
-                        .put("auth_error_msg", a.authErrorMsg).put("last_auth_change_at", a.lastAuthChangeAt),
+                        .put("auth_error_msg", a.authErrorMsg).put("last_auth_change_at", a.lastAuthChangeAt)
+                        .put("credit_at", a.creditAt).put("credit_date", a.creditDate)
+                        .also {
+                            putOrNull(it, "today_credit", a.todayCredit)
+                            putOrNull(it, "balance", a.balance)
+                            putOrNull(it, "period_credits", a.periodCredits)
+                        },
                     a.checkedInDate,
                     a.checkedIn,
                 )
@@ -617,6 +671,7 @@ class TokenStore(private val context: Context) {
             dup.checkedInDate < keep.checkedInDate -> keep
             else -> if (dup.checkedIn != null) dup else keep
         }
+        val statsSource = if (dup.creditAt >= keep.creditAt) dup else keep
         return keep.copy(
             token = keep.token.ifBlank { dup.token },
             domain = keep.domain.ifBlank { dup.domain },
@@ -628,6 +683,11 @@ class TokenStore(private val context: Context) {
             identityKeys = (wbKeysOf(keep) + dupKeys).distinct(),
             checkedInDate = daySource.checkedInDate,
             checkedIn = daySource.checkedIn,
+            creditAt = statsSource.creditAt,
+            todayCredit = statsSource.todayCredit,
+            creditDate = statsSource.creditDate,
+            balance = statsSource.balance,
+            periodCredits = statsSource.periodCredits,
         )
     }
 

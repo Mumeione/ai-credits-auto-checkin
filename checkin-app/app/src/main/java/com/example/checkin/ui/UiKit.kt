@@ -4,36 +4,83 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 
 /**
- * 1.5.0 视觉规范：白底 + 低饱和柔和蓝主按钮。
- * 所有按钮/卡片/输入框统一从这里取色与形状，避免样式散落在 MainActivity。
+ * 2.0 视觉规范（方案 A「分页钱包」）：
+ * - WorkBuddy 用绿色、Trae 用蓝色，浅底 + 渐变主卡 + 圆角白色账号卡；
+ * - 所有按钮/卡片/弹层统一从这里取色与形状，避免样式散落在 Activity。
  */
 object UiKit {
-    val PageBg = Color.WHITE
-    val Blue = Color.parseColor("#5B87E0")
-    val BlueDeep = Color.parseColor("#3E6FC2")
-    val BlueSoft = Color.parseColor("#F1F6FE")
-    val BlueLine = Color.parseColor("#DCE7FA")
-    val Panel = Color.parseColor("#F8FAFF")
-    val FieldBg = Color.parseColor("#F9FAFB")
-    val SegBg = Color.parseColor("#F3F4F6")
-    val Ink = Color.parseColor("#111827")
-    val Sub = Color.parseColor("#6B7280")
-    val Faint = Color.parseColor("#9CA3AF")
-    val Line = Color.parseColor("#E5E7EB")
-    val DashLine = Color.parseColor("#B6C8EE")
-    val Danger = Color.parseColor("#DC2626")
-    val DangerSoft = Color.parseColor("#FEF2F2")
+    // ---------- 基础中性色 ----------
+    val PageBg = Color.parseColor("#F4F6FB")
+    val Ink = Color.parseColor("#0F1B33")
+    val Sub = Color.parseColor("#5D6B85")
+    val Faint = Color.parseColor("#93A0B8")
+    val Line = Color.parseColor("#E7ECF5")
+    val Hair = Color.parseColor("#EEF2F7")
+    val SegBg = Color.parseColor("#E8EDF6")
+    val Panel = Color.parseColor("#F8FAFD")
+    val FieldBg = Color.parseColor("#F7F9FC")
+
+    // ---------- WorkBuddy：绿色 ----------
+    val Wb = Color.parseColor("#119C7E")
+    val WbDeep = Color.parseColor("#0A7359")
+    val WbSoft = Color.parseColor("#E7F7F1")
+    val WbLine = Color.parseColor("#CDEBE0")
+    val WbGradStart = Color.parseColor("#0A7A5F")
+    val WbGradEnd = Color.parseColor("#17A98C")
+
+    // ---------- Trae：蓝色 ----------
+    val Trae = Color.parseColor("#4C7FE0")
+    val TraeDeep = Color.parseColor("#2F5FBF")
+    val TraeSoft = Color.parseColor("#EDF3FF")
+    val TraeLine = Color.parseColor("#DCE7FA")
+    val TraeGradStart = Color.parseColor("#2C59C0")
+    val TraeGradEnd = Color.parseColor("#6E9BEF")
+
+    // 兼容旧命名（授权流程弹窗等沿用蓝色系）
+    val Blue = Trae
+    val BlueDeep = TraeDeep
+    val BlueSoft = TraeSoft
+    val BlueLine = TraeLine
+
+    // ---------- 语义色 ----------
     val Ok = Color.parseColor("#16A34A")
-    val OkSoft = Color.parseColor("#E8F7EE")
+    val OkSoft = Color.parseColor("#E9F8EF")
     val Warn = Color.parseColor("#D97706")
-    val WarnSoft = Color.parseColor("#FFF7ED")
+    val WarnInk = Color.parseColor("#B45309")
+    val WarnSoft = Color.parseColor("#FEF0D6")
+    val Danger = Color.parseColor("#DC2626")
+    val DangerInk = Color.parseColor("#B91C1C")
+    val DangerSoft = Color.parseColor("#FEF2F2")
+    val DangerCard = Color.parseColor("#FFF8F7")
+    val DangerCardLine = Color.parseColor("#F6D6D1")
+    val DangerBtnLine = Color.parseColor("#F0B8B0")
+    val DotWarn = Color.parseColor("#E39A2D")
+
+    /** 单个平台的视觉配色（绿 = WorkBuddy，蓝 = Trae）。 */
+    data class Accent(
+        val main: Int,
+        val deep: Int,
+        val soft: Int,
+        val line: Int,
+        val gradStart: Int,
+        val gradEnd: Int,
+        val letter: String,
+        val name: String,
+    )
+
+    val TraeAccent = Accent(Trae, TraeDeep, TraeSoft, TraeLine, TraeGradStart, TraeGradEnd, "T", "Trae")
+    val WbAccent = Accent(Wb, WbDeep, WbSoft, WbLine, WbGradStart, WbGradEnd, "W", "WorkBuddy")
+
+    fun accent(isTrae: Boolean): Accent = if (isTrae) TraeAccent else WbAccent
 
     enum class Btn { PRIMARY, SOFT, OUTLINE, DANGER }
 
@@ -57,11 +104,32 @@ object UiKit {
         if (strokeDp > 0) setStroke(dp(context, strokeDp), strokeColor)
     }
 
+    /** 左上→右下的线性渐变（主卡背景）。 */
+    fun gradient(
+        context: Context,
+        startColor: Int,
+        endColor: Int,
+        radiusDp: Int,
+    ): GradientDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        intArrayOf(startColor, endColor),
+    ).apply {
+        cornerRadius = dpf(context, radiusDp.toFloat())
+    }
+
+    /** 仅顶部两角圆角的白色弹层背景。 */
+    fun topRoundedShape(context: Context, fillColor: Int, radiusDp: Int): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(fillColor)
+            val r = dpf(context, radiusDp.toFloat())
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        }
+
     fun dashedShape(context: Context, fillColor: Int, radiusDp: Int): GradientDrawable =
         GradientDrawable().apply {
             setColor(fillColor)
             cornerRadius = dpf(context, radiusDp.toFloat())
-            setStroke(dp(context, 2), DashLine, dpf(context, 4f), dpf(context, 4f))
+            setStroke(dp(context, 2), BlueLine, dpf(context, 4f), dpf(context, 4f))
         }
 
     fun ripple(
@@ -76,6 +144,15 @@ object UiKit {
         shape(context, fillColor, radiusDp, strokeDp, strokeColor),
         null,
     )
+
+    /** 取矢量图标并按指定颜色着色、限定 dp 尺寸（用于 compound drawable / ImageView）。 */
+    fun icon(context: Context, resId: Int, color: Int, sizeDp: Int): Drawable? {
+        val d = ContextCompat.getDrawable(context, resId)?.mutate() ?: return null
+        d.setTint(color)
+        val px = dp(context, sizeDp)
+        d.setBounds(0, 0, px, px)
+        return d
+    }
 
     /** 统一按钮文字样式；高度由调用方 LayoutParams 决定。 */
     fun styleButton(
@@ -99,7 +176,7 @@ object UiKit {
                 tv.setTextColor(Color.WHITE)
             }
             Btn.SOFT -> {
-                tv.background = ripple(context, BlueSoft, 14, rippleColor = 0x1F5B87E0)
+                tv.background = ripple(context, BlueSoft, 14, rippleColor = 0x1F4C7FE0)
                 tv.setTextColor(BlueDeep)
             }
             Btn.OUTLINE -> {

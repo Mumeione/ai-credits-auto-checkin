@@ -124,17 +124,24 @@ class TraeAuthService(private val store: TokenStore) {
             is TraeStatus.Ok -> {
                 val json = status.json
                 val checkedIn = json.optBoolean("checked_in")
+                val usage = api.entUsage()
+                val credits = json.optInt("credits", 0) + json.optInt("extra_credits", 0)
                 store.patchTraeAccount(current.id) { c ->
                     c.copy(
                         lastResult = if (checkedIn) "今日已签到" else "今日未签到",
                         checkedInDate = todayStr, checkedIn = checkedIn,
+                        // 结构化积分/额度：查询成功即刷新；额度查不到时保留上次已知值
+                        creditAt = System.currentTimeMillis(),
+                        creditDate = todayStr,
+                        todayCredit = if (checkedIn) credits else 0,
+                        quotaUsed = usage?.first ?: c.quotaUsed,
+                        quotaTotal = usage?.second ?: c.quotaTotal,
                         authState = AuthStatus.ACTIVE, authErrorCode = 0, authErrorMsg = "",
                     )
                 }
                 val freshLabel = (store.getTraeAccounts().firstOrNull { it.id == current.id } ?: current).display().fullLabel
-                val usage = api.entUsage()
                 val sb = StringBuilder("Trae·$freshLabel：今日${if (checkedIn) "已签到" else "未签到"}")
-                json.optInt("credits", -1).takeIf { it >= 0 }?.let { sb.append("，今日 +$it") }
+                if (checkedIn) sb.append("，今日 +$credits")
                 usage?.let { sb.append("\n    额度已用 ${trimNum(it.first)} / ${trimNum(it.second)}") }
                 sb.toString()
             }
@@ -207,9 +214,24 @@ class TraeAuthService(private val store: TokenStore) {
             val json = (status as TraeStatus.Ok).json
             val usage = api.entUsage()
             val usageText = usage?.let { "，已用 ${trimNum(it.first)} / ${trimNum(it.second)}" } ?: ""
+            val todayStr = cnToday().toString()
+
+            /** 把额度与今日到账写回账号（只改结构化字段，不影响调用方随后的 withAttempt 写 lastResult）。 */
+            suspend fun rememberStats(credit: Int?) {
+                store.patchTraeAccount(current.id) { c ->
+                    c.copy(
+                        quotaUsed = usage?.first ?: c.quotaUsed,
+                        quotaTotal = usage?.second ?: c.quotaTotal,
+                        creditAt = System.currentTimeMillis(),
+                        creditDate = todayStr,
+                        todayCredit = credit ?: c.todayCredit?.takeIf { c.creditDate == todayStr },
+                    )
+                }
+            }
 
             if (json.optBoolean("checked_in")) {
                 val credits = json.optInt("credits", 0) + json.optInt("extra_credits", 0)
+                rememberStats(credits)
                 return current to Attempt(
                     CheckinOutcome.OK, "Trae 今日已签到", "今日 +$credits 积分$usageText", checkedInToday = true,
                 )
@@ -223,13 +245,19 @@ class TraeAuthService(private val store: TokenStore) {
 
             val claim = api.claim()
             return when (claim) {
-                is TraeClaim.Done -> current to Attempt(
-                    CheckinOutcome.OK, "Trae 签到成功",
-                    (claim.credits?.let { "+$it 积分" } ?: claim.message) + usageText, checkedInToday = true,
-                )
-                is TraeClaim.Already -> current to Attempt(
-                    CheckinOutcome.OK, "Trae 今日已签到", claim.message, checkedInToday = true,
-                )
+                is TraeClaim.Done -> {
+                    rememberStats(claim.credits)
+                    current to Attempt(
+                        CheckinOutcome.OK, "Trae 签到成功",
+                        (claim.credits?.let { "+$it 积分" } ?: claim.message) + usageText, checkedInToday = true,
+                    )
+                }
+                is TraeClaim.Already -> {
+                    rememberStats(null)
+                    current to Attempt(
+                        CheckinOutcome.OK, "Trae 今日已签到", claim.message, checkedInToday = true,
+                    )
+                }
                 is TraeClaim.Busy -> current to Attempt(
                     CheckinOutcome.RETRYABLE, "Trae 签到失败",
                     retryableText(claim.message, attempt, manual), checkedInToday = false,
@@ -242,13 +270,19 @@ class TraeAuthService(private val store: TokenStore) {
                             current = store.getTraeAccounts().firstOrNull { it.id == current.id } ?: current
                             val retryClaim = TraeApi(current.access, current.device, current.appVersion).claim()
                             return current to when (retryClaim) {
-                                is TraeClaim.Done -> Attempt(
-                                    CheckinOutcome.OK, "Trae 签到成功",
-                                    retryClaim.credits?.let { "+$it 积分" } ?: retryClaim.message, checkedInToday = true,
-                                )
-                                is TraeClaim.Already -> Attempt(
-                                    CheckinOutcome.OK, "Trae 今日已签到", retryClaim.message, checkedInToday = true,
-                                )
+                                is TraeClaim.Done -> {
+                                    rememberStats(retryClaim.credits)
+                                    Attempt(
+                                        CheckinOutcome.OK, "Trae 签到成功",
+                                        retryClaim.credits?.let { "+$it 积分" } ?: retryClaim.message, checkedInToday = true,
+                                    )
+                                }
+                                is TraeClaim.Already -> {
+                                    rememberStats(null)
+                                    Attempt(
+                                        CheckinOutcome.OK, "Trae 今日已签到", retryClaim.message, checkedInToday = true,
+                                    )
+                                }
                                 else -> Attempt(CheckinOutcome.FATAL, "Trae 签到失败", "鉴权失效，请点击「重新授权」", checkedInToday = false)
                             }
                         } else {

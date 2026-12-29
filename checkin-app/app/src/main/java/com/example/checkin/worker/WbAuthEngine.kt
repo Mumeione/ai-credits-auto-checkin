@@ -126,15 +126,26 @@ class WbAuthService(private val store: TokenStore) {
             (statusCode == 0 || statusCode == 200) && data != null -> {
                 val checked = data.optBoolean("today_checked_in")
                 val todayStr = cnToday().toString()
+                val bal = WorkBuddyBalance.fetch(current.domain, current.token, Jwt.wbSub(current.token).orEmpty())
+                val reportedCredit = data.intOrNull("today_credit") ?: data.intOrNull("daily_credit")
+                val period = data.intOrNull("total_credits")
+                val creditNow: Int? = if (checked) reportedCredit else 0
                 store.patchWbAccount(current.id) { c ->
                     c.copy(
                         lastResult = if (checked) "今日已签到" else "今日未签到",
                         checkedInDate = todayStr, checkedIn = checked,
+                        // 结构化积分：查询成功即刷新；余额查不到时保留上次已知值，不当成 0
+                        creditAt = System.currentTimeMillis(),
+                        creditDate = todayStr,
+                        todayCredit = creditNow ?: c.todayCredit?.takeIf { c.creditDate == todayStr },
+                        balance = bal?.total ?: c.balance,
+                        periodCredits = period ?: c.periodCredits,
                         authState = AuthStatus.ACTIVE, authErrorCode = 0, authErrorMsg = "",
                     )
                 }
                 val freshLabel = (store.getWbAccounts().firstOrNull { it.id == current.id } ?: current).display().fullLabel
-                withBalancePrefixSuffix(wbStatusLine(freshLabel, checked, data), balanceSuffix(current))
+                val suffix = bal?.let { "，剩余 ${it.display} 积分" } ?: ""
+                withBalancePrefixSuffix(wbStatusLine(freshLabel, checked, data), suffix)
             }
             statusCode == 10001 -> "WorkBuddy·$label：今日已签到（或企业账号不支持个人签到，code=10001）"
             else -> "WorkBuddy·$label：查询失败 " +
@@ -189,6 +200,26 @@ class WbAuthService(private val store: TokenStore) {
 
             suspend fun doRenew(): WbRefreshResult? = authService.renew(current.id, current.refresh)
 
+            /** 签到成功后查一次剩余积分，并把「余额/今日到账/查询时间」写回账号（失败不影响主结果）。 */
+            suspend fun creditSuffixAndRemember(cur: WbAccount, credit: Int?, period: Int? = null): String {
+                val bal = try {
+                    WorkBuddyBalance.fetch(cur.domain, cur.token, Jwt.wbSub(cur.token).orEmpty())
+                } catch (e: Exception) {
+                    null
+                }
+                val todayStr = cnToday().toString()
+                store.patchWbAccount(cur.id) { c ->
+                    c.copy(
+                        balance = bal?.total ?: c.balance,
+                        periodCredits = period ?: c.periodCredits,
+                        creditAt = System.currentTimeMillis(),
+                        creditDate = todayStr,
+                        todayCredit = credit ?: c.todayCredit?.takeIf { c.creditDate == todayStr },
+                    )
+                }
+                return bal?.let { "，剩余 ${it.display} 积分" } ?: ""
+            }
+
             return try {
                 var resp = doCall(pathStatus)
                 var statusJson = WorkBuddyApi.parseJson(resp.body)
@@ -211,13 +242,16 @@ class WbAuthService(private val store: TokenStore) {
                 if ((statusCode == 0 || statusCode == 200) && data != null) {
                     if (data.optBoolean("today_checked_in")) {
                         val credit = data.optInt("today_credit", data.optInt("daily_credit", 0))
+                        val period = data.intOrNull("total_credits")
+                        val suffix = creditSuffixAndRemember(current, credit.takeIf { it > 0 }, period)
                         return current to Attempt(
-                            CheckinOutcome.OK, "WorkBuddy 今日已签到", creditText(credit) + balanceSuffix(current), checkedInToday = true,
+                            CheckinOutcome.OK, "WorkBuddy 今日已签到", creditText(credit) + suffix, checkedInToday = true,
                         )
                     }
                     statusConfirmedNotSigned = true
                 } else if (statusCode == ALREADY_CODE) {
-                    return current to Attempt(CheckinOutcome.OK, "WorkBuddy 今日已签到", creditText(0) + balanceSuffix(current), checkedInToday = true)
+                    val suffix = creditSuffixAndRemember(current, null)
+                    return current to Attempt(CheckinOutcome.OK, "WorkBuddy 今日已签到", creditText(0) + suffix, checkedInToday = true)
                 } else if (WorkBuddyApi.isAuthFailure(resp, statusBody)) {
                     return current to Attempt(
                         CheckinOutcome.FATAL, "WorkBuddy 需重新授权",
@@ -260,12 +294,20 @@ class WbAuthService(private val store: TokenStore) {
 
                 val claimCode = claimJson.optInt("code")
                 when {
-                    claimCode == 0 || claimCode == 200 -> current to Attempt(
-                        CheckinOutcome.OK, "WorkBuddy 签到成功", creditText(creditOf(claimJson)) + balanceSuffix(current), checkedInToday = true,
-                    )
-                    claimCode == ALREADY_CODE -> current to Attempt(
-                        CheckinOutcome.OK, "WorkBuddy 今日已签到", creditText(creditOf(claimJson)) + balanceSuffix(current), checkedInToday = true,
-                    )
+                    claimCode == 0 || claimCode == 200 -> {
+                        val credit = creditOf(claimJson)
+                        val suffix = creditSuffixAndRemember(current, credit.takeIf { it > 0 })
+                        current to Attempt(
+                            CheckinOutcome.OK, "WorkBuddy 签到成功", creditText(credit) + suffix, checkedInToday = true,
+                        )
+                    }
+                    claimCode == ALREADY_CODE -> {
+                        val credit = creditOf(claimJson)
+                        val suffix = creditSuffixAndRemember(current, credit.takeIf { it > 0 })
+                        current to Attempt(
+                            CheckinOutcome.OK, "WorkBuddy 今日已签到", creditText(credit) + suffix, checkedInToday = true,
+                        )
+                    }
                     else -> {
                         val msg = messageOf(claimJson).ifBlank { "code=$claimCode" }
                         val authFail = WorkBuddyApi.isAuthFailure(claimResp, claimJson)
@@ -285,13 +327,6 @@ class WbAuthService(private val store: TokenStore) {
                     checkedInToday = if (statusConfirmedNotSigned) false else null,
                 )
             }
-        }
-
-        /** 签到完成后附带查剩余积分（只读、失败返回空串，绝不影响签到主结果；内部不刷 token）。 */
-        private suspend fun balanceSuffix(cur: WbAccount): String = try {
-            WorkBuddyBalance.fetch(cur.domain, cur.token, Jwt.wbSub(cur.token).orEmpty())?.let { "，剩余 ${it.display} 积分" } ?: ""
-        } catch (e: Exception) {
-            ""
         }
 
         /** 把「剩余 N 积分」插到状态行第一行末尾，详细说明行放第二行。 */
