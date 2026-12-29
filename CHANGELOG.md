@@ -2,7 +2,7 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循语义化版本。
 
-## [Unreleased]
+## [1.6.1] · 2026-12-29
 
 ### 新增
 
@@ -18,6 +18,7 @@
   - 账号卡不再重复显示「今日已签到 / 未签到」：已签用头像 ✓ 角标，未签挂「未签」，失效挂「需重授 + 重新授权」；右侧显示该号余额 / 额度
   - 添加账号、JSON 导入、X-Device-Token 开关与管理操作收进底部弹层；提示改为页面底部 Toast；去掉单平台 3 张卡内部滚动，改整页滚动
   - JVM 单元测试 69 项全过（新增 `CreditSummaryTest` 6 项、`UpdateCheckerTest` 6 项）
+- `versionCode` 10 → 12（11 已被撤回的 v1.7.0 占用，递增以保证可覆盖安装）、`versionName` → 1.6.1
 
 ### 修复（code-review 复盘）
 
